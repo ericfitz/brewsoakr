@@ -887,6 +887,14 @@ the tap does. User flags are filtered for the brew verb
 actually run (`flags::filter_for_verb`), with the existing dropped-flag note.
 The cask command is the one verified for both states (Facts 28-30).
 
+> **2026-11-28 note (human decision, Eric; amends this section and Choice 7).**
+> A named `brewsoak reinstall <name>` of a package already at its cutoff's
+> version with a changed source runs `brew reinstall --formula|--cask
+> ericfitz/brewsoak/<name>` (third-party: `brew reinstall --formula|--cask
+> <name>` by bare name, after the by-name gate). `upgrade` and `install` leave
+> such a package alone. Every other soaked install keeps the verbs above. See
+> `2026-11-28-issues-30-31-design.md`, "Open question 1 (answered)".
+
 When the tap file has the installed version (a change that left the version
 alone), brew answers `already installed` and nothing is replaced, as with a
 by-name install today. For an anchored package the new file is kept; for any

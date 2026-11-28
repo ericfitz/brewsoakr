@@ -16,7 +16,8 @@ use crate::snapshot::Snapshots;
 use std::io::Write;
 use std::path::Path;
 
-pub(super) const SOURCE_CHANGED_HEADER: &str = "==> Source changed (same version; left installed)";
+pub(super) const SOURCE_CHANGED_HEADER: &str =
+    "==> Source changed (same version; left installed; brewsoak reinstall <name> installs it)";
 
 /// `name (installed) < cutoff`. A `:latest` cask has no version to order, and
 /// is listed only because its cutoff definition (url or sha) differs from the
@@ -506,7 +507,7 @@ mod tests {
         let text = String::from_utf8(out).expect("utf8");
         assert!(section_lines(&text, OUTDATED_HEADER).is_empty(), "{text}");
         assert_eq!(
-            section_lines(&text, "==> Source changed (same version; left installed)"),
+            section_lines(&text, SOURCE_CHANGED_HEADER),
             ["alpha 1.1.0"],
             "{text}"
         );

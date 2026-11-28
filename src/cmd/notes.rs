@@ -117,7 +117,7 @@ pub(super) fn held_tap_note(name: &str, origin_tap: &str, err: &str) -> String {
 /// A named `upgrade` or `install` of a package whose source changed at its version.
 pub(super) fn source_changed_note(name: &str, version: &str) -> String {
     format!(
-        "{name}: installed {version} is the soaked version with a changed source; brew does not reinstall for that, so brewsoak leaves it"
+        "{name}: installed {version} is the soaked version with a changed source; brew does not reinstall for that, so brewsoak leaves it (brewsoak reinstall {name} installs the soaked copy)"
     )
 }
 

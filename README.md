@@ -197,7 +197,7 @@ packages (brew decides; runs brew install and brew upgrade)`.
 | `outdated` | What `upgrade` would change, plus held / ahead / pinned. |
 | `upgrade` | Install soaked cutoff artifacts for eligible installed packages. |
 | `install` | Install the soaked cutoff artifact if eligible. |
-| `reinstall` | True repair via `brew` when installed == HEAD; otherwise cutoff. |
+| `reinstall` | True repair via `brew` when installed == HEAD; otherwise cutoff, and for a same-version source change a `brew reinstall` of the soaked copy. |
 | `info` | Installed / cutoff / HEAD and the action brewsoak would take. |
 | `--version` / `-V` | Print `brewsoak <version>`. |
 | `--help` / `-h` | brewsoak help. `help install` is soak-aware; `help services` is `brew help`. |
@@ -408,12 +408,16 @@ not hold anything.
 ## Output
 
 A package whose file changed without a version change (a new `sha256`, or for a
-cask a new `url`, at the same version) is left as it is, because brew itself ignores such a
-change. `outdated` lists it under `==> Source changed (same version; left
-installed)`, `info` shows `up to date (source changed; leave installed)`, and a
-bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
-saying so, and `install <name>` prints `<name> is already installed` before it. It is installed when its version
-next changes.
+cask a new `url`, at the same version) is left as it is by `upgrade` and
+`install`, because brew itself ignores such a change. `outdated` lists it under
+`==> Source changed (same version; left installed; brewsoak reinstall <name>
+installs it)`, `info` shows `up to date (source changed; leave installed)`, and
+a bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
+saying so, and `install <name>` prints `<name> is already installed` before it.
+`brewsoak reinstall <name>` installs the soaked copy with `brew reinstall`. The
+package can stay listed when its bottle was not rebuilt with the source change:
+brew pours the old bottle, so the keg keeps the old formula copy. Otherwise it
+is installed when its version next changes.
 
 brewsoak summarizes `brew`'s install output: one line announcing each package
 it changes, then a short line per download and install step. Bottle manifests,

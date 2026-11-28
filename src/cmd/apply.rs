@@ -777,8 +777,12 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         if self.bare_run {
             view.action = bare_action(&view, greedy);
         }
-        // Issue #30, Open question 1: a named reinstall keeps today's plan.
-        if self.brew_verb == "reinstall" && view.action == DesiredAction::LeaveSourceChanged {
+        // Issue #30, Open question 1 (answered, option A): a named reinstall
+        // of a same-version source change runs a real `brew reinstall` of the
+        // soaked cutoff.
+        let same_version_reinstall =
+            self.brew_verb == "reinstall" && view.action == DesiredAction::LeaveSourceChanged;
+        if same_version_reinstall {
             view.action = DesiredAction::InstallCutoff;
         }
         let leaves_latest = self.bare_run && latest_left(&view, greedy);
@@ -905,7 +909,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                     return Ok(());
                 }
                 self.announce(&name, &view)?;
-                self.install_cutoff(&name, &r.origin, kind, &view)?;
+                self.install_cutoff(&name, &r.origin, kind, &view, same_version_reinstall)?;
             }
         }
         Ok(())
@@ -920,8 +924,10 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         origin_tap: &str,
         kind: PkgKind,
         view: &ResolvedView,
+        same_version_reinstall: bool,
     ) -> Result<(), Error> {
-        let installed = self.install_cutoff_staged(name, origin_tap, kind, view);
+        let installed =
+            self.install_cutoff_staged(name, origin_tap, kind, view, same_version_reinstall);
         let settled = self.soak.settle(self.lock, self.brew);
         installed.and(settled)
     }
@@ -932,6 +938,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         origin_tap: &str,
         kind: PkgKind,
         view: &ResolvedView,
+        same_version_reinstall: bool,
     ) -> Result<(), Error> {
         let pkg = PkgRef {
             name: name.to_string(),
@@ -986,7 +993,13 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         }
 
         let installing = view.cutoff.as_ref().map(report::identity_version);
-        match self.run_install(&pkg, origin_tap, view.cutoff_blob.as_deref(), installing)? {
+        match self.run_install(
+            &pkg,
+            origin_tap,
+            view.cutoff_blob.as_deref(),
+            installing,
+            same_version_reinstall,
+        )? {
             InstallRun::Ran { failed, left, .. } => {
                 // Counted as upgraded when it was announced; brew failed, or
                 // exited 0 and left the package where it was.
@@ -1017,13 +1030,17 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     /// Install a target or dependency by the route its origin has: a package
     /// of homebrew/core or homebrew/cask from brewsoak's tap, after its cutoff
     /// file is staged (again, when an earlier settle put it back); any other
-    /// by its bare name.
+    /// by its bare name. `same_version_reinstall` (a named `reinstall` of a
+    /// package already at the cutoff's version with a changed source) runs
+    /// `brew reinstall`, which replaces the keg where upgrade and install
+    /// answer "already installed".
     fn run_install(
         &mut self,
         pkg: &PkgRef,
         origin_tap: &str,
         cutoff: Option<&[u8]>,
         installing: Option<String>,
+        same_version_reinstall: bool,
     ) -> Result<InstallRun, Error> {
         let install_flags = self.name_install_flags();
         let args = if origin::is_core_or_cask(origin_tap) {
@@ -1039,10 +1056,18 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                 Staged::Leftover => return Ok(InstallRun::Interrupted),
                 Staged::Unchanged | Staged::Written => {}
             }
-            let installed = self.inv.find_in(origin_tap, &pkg.name).is_some();
-            let verb = tap::soak_tap_verb(pkg.kind, installed);
-            self.note_dropped_flags(verb, &install_flags, "soaked installs");
-            tap::soak_tap_args(pkg, installed, &install_flags)
+            if same_version_reinstall {
+                self.note_dropped_flags("reinstall", &install_flags, "soaked installs");
+                tap::brew_reinstall_args(pkg, &tap::soak_token(&pkg.name), &install_flags)
+            } else {
+                let installed = self.inv.find_in(origin_tap, &pkg.name).is_some();
+                let verb = tap::soak_tap_verb(pkg.kind, installed);
+                self.note_dropped_flags(verb, &install_flags, "soaked installs");
+                tap::soak_tap_args(pkg, installed, &install_flags)
+            }
+        } else if same_version_reinstall {
+            self.note_dropped_flags("reinstall", &install_flags, "soaked installs");
+            tap::brew_reinstall_args(pkg, &pkg.name, &install_flags)
         } else {
             self.note_dropped_flags("install", &install_flags, "soaked installs");
             tap::brew_install_args(pkg, &pkg.name, &install_flags)
@@ -1163,7 +1188,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             format!("would install {dep}{to} (dependency of {target})")
         });
         let installing = want.as_ref().map(report::identity_version);
-        match self.run_install(&pkg, dep_origin, blobs.cutoff.as_deref(), installing)? {
+        match self.run_install(&pkg, dep_origin, blobs.cutoff.as_deref(), installing, false)? {
             InstallRun::Ran { failed, why, .. } => {
                 if failed && counted_here && self.counted_deps.remove(dep) {
                     self.counts.upgraded = self.counts.upgraded.saturating_sub(1);
@@ -4287,7 +4312,7 @@ mod tests {
             (brew, git)
         }
 
-        const ALPHA_SOURCE_NOTE: &str = "alpha: installed 1.1.0 is the soaked version with a changed source; brew does not reinstall for that, so brewsoak leaves it";
+        const ALPHA_SOURCE_NOTE: &str = "alpha: installed 1.1.0 is the soaked version with a changed source; brew does not reinstall for that, so brewsoak leaves it (brewsoak reinstall alpha installs the soaked copy)";
 
         #[test]
         fn upgrade_plans_nothing_for_a_same_version_change() {
@@ -4422,14 +4447,20 @@ mod tests {
             assert!(alpha_soak_commands(&brew).is_empty(), "{text}");
         }
 
-        #[test]
-        fn reinstall_of_a_same_version_change_keeps_its_plan() {
-            // Issue #30, Open question 1: a named reinstall keeps today's
-            // plan. Task 8 replaces this test.
-            let tap = tempfile::tempdir().unwrap();
-            let (mut brew, git) = soak_world(tap.path());
+        fn reinstalled_alpha_world(tap: &Path) -> (MockBrew, InMemoryGit) {
+            let (mut brew, git) = soak_world(tap);
             brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
-            brew.next_stdout = b"Warning: alpha 1.1.0 already installed\n".to_vec();
+            (brew, git)
+        }
+
+        #[test]
+        fn reinstall_of_a_same_version_change_reinstalls_from_the_soak_tap() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = reinstalled_alpha_world(tap.path());
+            brew.receipt_taps.insert(
+                (PkgKind::Formula, "alpha".into(), "1.1.0".into()),
+                "ericfitz/brewsoak".into(),
+            );
             let text = run_install_or_reinstall("reinstall", &brew, &git, tap.path());
             assert!(
                 text.lines()
@@ -4438,14 +4469,87 @@ mod tests {
             );
             assert_eq!(
                 alpha_soak_commands(&brew),
-                [strs(&["upgrade", "--formula", "ericfitz/brewsoak/alpha"])],
+                [strs(&["reinstall", "--formula", "ericfitz/brewsoak/alpha"])],
                 "{text}"
             );
+            assert!(summary_has(&text, "upgraded", "1"), "{text}");
+            assert!(summary_has(&text, "skipped", "0"), "{text}");
+            assert_eq!(
+                tap_file(tap.path(), "Formula/alpha.rb"),
+                Some(formula_rb("alpha", "1.1.0", "midsha").into_bytes()),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn reinstall_of_a_same_version_change_that_brew_fails_is_not_counted() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = reinstalled_alpha_world(tap.path());
+            brew.next_status = 1;
+            let before = tree(tap.path());
+            let text = run_install_or_reinstall("reinstall", &brew, &git, tap.path());
+            assert_eq!(
+                alpha_soak_commands(&brew),
+                [strs(&["reinstall", "--formula", "ericfitz/brewsoak/alpha"])],
+                "{text}"
+            );
+            assert!(summary_has(&text, "upgraded", "0"), "{text}");
+            assert_eq!(tree(tap.path()), before, "{text}");
+        }
+
+        #[test]
+        fn reinstall_of_a_third_party_same_version_change_reinstalls_by_name() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = soak_and_packer_world(tap.path());
+            brew.installed.retain(|p| p.name != "packer");
+            brew.installed.push(formula_pkg_from(
+                "packer",
+                "hashicorp/tap",
+                formula_rb("packer", "1.16.1", "othersha"),
+            ));
+            brew.by_name.insert(
+                "packer".into(),
+                Ok(crate::brew::ByName {
+                    tap: "hashicorp/tap".into(),
+                    version: "1.16.1".into(),
+                    same_source: true,
+                    installed_current: false,
+                    satisfied: false,
+                }),
+            );
+            let cfg = cfg24();
+            let inv = inv_from(&brew, &cfg);
+            let lock = crate::lock::RunLock::for_tests();
+            let mut out = Vec::new();
+            reinstall(
+                &lock,
+                &brew,
+                &git,
+                &snaps,
+                test_cache(),
+                tap.path(),
+                &inv,
+                &cfg,
+                &["packer".to_string()],
+                &[],
+                &mut out,
+            )
+            .unwrap();
+            let text = String::from_utf8(out).unwrap();
             assert!(
-                text.contains("alpha: brew left the installed version in place"),
-                "{text}"
+                visible(&brew).contains(&strs(&["reinstall", "--formula", "packer"])),
+                "{:?}\n{text}",
+                visible(&brew)
             );
-            assert!(summary_has(&text, "skipped", "1"), "{text}");
+            let events = brew.events.lock().unwrap();
+            let queried = events.iter().position(|e| e == "by_name formula packer");
+            let ran = events
+                .iter()
+                .position(|e| e.starts_with("visible reinstall ") && e.ends_with(" packer"));
+            assert!(
+                matches!((queried, ran), (Some(q), Some(r)) if q < r),
+                "{events:?}"
+            );
         }
 
         #[test]

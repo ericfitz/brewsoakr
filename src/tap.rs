@@ -226,6 +226,25 @@ pub fn brew_install_args(pkg: &PkgRef, token: &str, user_flags: &[String]) -> Ve
     args
 }
 
+/// `brew reinstall --formula|--cask [flags] <token>`: the same-version source
+/// change that `upgrade` and `install` leave alone. Flags are filtered for
+/// `reinstall`; stripped and kind flags are dropped as in `brew_install_args`.
+pub fn brew_reinstall_args(pkg: &PkgRef, token: &str, user_flags: &[String]) -> Vec<String> {
+    let mut args = vec!["reinstall".to_string()];
+    args.push(match pkg.kind {
+        PkgKind::Formula => "--formula".into(),
+        PkgKind::Cask => "--cask".into(),
+    });
+    let wanted: Vec<String> = user_flags
+        .iter()
+        .filter(|f| !is_stripped_flag(f) && !is_kind_flag(f))
+        .cloned()
+        .collect();
+    args.extend(crate::flags::filter_for_verb("reinstall", &wanted).kept);
+    args.push(token.to_string());
+    args
+}
+
 /// The kind flags brew declares as conflicting with each other. The commands
 /// built here carry the flag for the package's own kind, so the user's is dropped.
 pub(crate) fn is_kind_flag(s: &str) -> bool {
@@ -285,6 +304,29 @@ mod tests {
     fn brew_install_args_ends_with_the_bare_name() {
         let args = brew_install_args(&formula("wget"), "wget", &[]);
         assert_eq!(args, vec!["install", "--formula", "wget"]);
+    }
+
+    #[test]
+    fn brew_reinstall_args_names_the_token_and_the_kind() {
+        let args = brew_reinstall_args(&formula("alpha"), "ericfitz/brewsoak/alpha", &[]);
+        assert_eq!(
+            args,
+            vec!["reinstall", "--formula", "ericfitz/brewsoak/alpha"]
+        );
+        let args = brew_reinstall_args(&cask("fox"), "ericfitz/brewsoak/fox", &[]);
+        assert_eq!(args, vec!["reinstall", "--cask", "ericfitz/brewsoak/fox"]);
+    }
+
+    #[test]
+    fn brew_reinstall_args_drops_stripped_kind_and_rejected_flags() {
+        let flags = [
+            "--ignore-dependencies".to_string(),
+            "--cask".to_string(),
+            "--greedy".to_string(),
+            "--verbose".to_string(),
+        ];
+        let args = brew_reinstall_args(&formula("alpha"), "alpha", &flags);
+        assert_eq!(args, vec!["reinstall", "--formula", "--verbose", "alpha"]);
     }
 
     #[test]
