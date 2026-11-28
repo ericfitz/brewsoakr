@@ -1160,13 +1160,22 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                 // brew takes a dependency that is not in brewsoak's tap from
                 // core's current file when the target runs, so the target
                 // goes on only when this one is at its cutoff.
-                if !self.counts.dry_run
-                    && origin::is_core_or_cask(dep_origin)
-                    && !self.dep_at_cutoff(kind, dep, dep_origin, blobs.cutoff.as_deref())?
-                {
-                    self.uncount_dep(dep);
-                    self.hold_target_dep_not_from_tap(target, dep, &why)?;
-                    return Ok(false);
+                if !self.counts.dry_run && origin::is_core_or_cask(dep_origin) {
+                    let found =
+                        self.dep_at_cutoff(kind, dep, dep_origin, blobs.cutoff.as_deref())?;
+                    let reason = match found {
+                        DepAtCutoff::Yes => None,
+                        DepAtCutoff::No => Some(why.clone()),
+                        DepAtCutoff::NoAnswer(text) => Some(format!(
+                            "{why}; brew could not describe it by name ({})",
+                            first_line(&text)
+                        )),
+                    };
+                    if let Some(reason) = reason {
+                        self.uncount_dep(dep);
+                        self.hold_target_dep_not_from_tap(target, dep, &reason)?;
+                        return Ok(false);
+                    }
                 }
                 if !failed
                     && let Some(line) = preview
@@ -1231,9 +1240,9 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         dep: &str,
         dep_origin: &str,
         cutoff: Option<&[u8]>,
-    ) -> Result<bool, Error> {
+    ) -> Result<DepAtCutoff, Error> {
         if self.keg_from_soak_tap_at(kind, dep, cutoff) {
-            return Ok(true);
+            return Ok(DepAtCutoff::Yes);
         }
         let cutoff_version = cutoff.and_then(|c| soaktap::file_version(kind, c));
         let query = NameQuery {
@@ -1242,13 +1251,15 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             origin: dep_origin.to_ascii_lowercase(),
             cutoff_sha256: cutoff.map(sha256_hex),
         };
-        let answer = match self.brew.by_name(std::slice::from_ref(&query)) {
+        let asked = match self.brew.by_name(std::slice::from_ref(&query)) {
             Ok(rows) => rows.into_iter().next(),
-            Err(Error::Brew { .. }) => None,
+            Err(Error::Brew { message, .. }) => Some(Err(message)),
             Err(e) => return Err(e),
         };
-        let Some(Ok(answer)) = answer else {
-            return Ok(false);
+        let answer = match asked.unwrap_or_else(|| Err("brew gave no answer for this name".into()))
+        {
+            Ok(answer) => answer,
+            Err(text) => return Ok(DepAtCutoff::NoAnswer(text)),
         };
         let installed = self.inv.find_in(dep_origin, dep).filter(|p| p.kind == kind);
         let installed_version =
@@ -1260,7 +1271,11 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             cutoff_version.as_deref(),
             answer.installs_cutoff(dep_origin),
         );
-        Ok(rule == soaktap::DepRule::Pass)
+        Ok(if rule == soaktap::DepRule::Pass {
+            DepAtCutoff::Yes
+        } else {
+            DepAtCutoff::No
+        })
     }
 
     /// A core or cask dependency did not end up installed from brewsoak's
@@ -1623,6 +1638,14 @@ pub(super) fn brew_failed(output: &std::process::Output) -> bool {
 /// is a second line of defense that must never abort the run.
 fn require_cutoff(cutoff: Option<&[u8]>) -> Result<&[u8], InstallRun> {
     cutoff.ok_or(InstallRun::NoCutoff)
+}
+
+/// What `dep_at_cutoff` found.
+enum DepAtCutoff {
+    Yes,
+    No,
+    /// brew could not describe the dependency by name; its text.
+    NoAnswer(String),
 }
 
 /// What `run_install` came to.
@@ -4538,6 +4561,34 @@ mod tests {
                 &r,
                 &text,
                 "brew ran, but its keg is not from brewsoak's tap at the cutoff version",
+                &before,
+            );
+        }
+
+        #[test]
+        fn dependency_brew_cannot_describe_adds_its_text_to_the_hold() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = alpha_with_libx(tap.path());
+            brew.by_name
+                .insert("libx".into(), Err("Error: boom".into()));
+            // brew reports a fresh install, but the keg's receipt does not
+            // name brewsoak's tap.
+            *brew.next_outputs.lock().unwrap() = [
+                (0, Vec::new()),
+                (
+                    0,
+                    b"==> Installing libx\n==> Pouring libx--1.1.0\n".to_vec(),
+                ),
+            ]
+            .into();
+            let before = tree(tap.path());
+            let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), &["alpha"], &[]);
+            assert_alpha_held_for_libx(
+                &brew,
+                tap.path(),
+                &r,
+                &text,
+                "brew ran, but its keg is not from brewsoak's tap at the cutoff version; brew could not describe it by name (Error: boom)",
                 &before,
             );
         }
