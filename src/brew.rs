@@ -3869,6 +3869,21 @@ done
     }
 
     #[test]
+    fn batch_asks_give_every_entry_the_failure_when_brew_cannot_spawn() {
+        let brew = ProcessBrew::new(PathBuf::from("/nonexistent/brew"));
+        let pairs = [
+            (PkgKind::Formula, "1.0".to_string(), "2.0".to_string()),
+            (PkgKind::Formula, "1.0_1".to_string(), "1.0".to_string()),
+        ];
+        let orderings = brew.ask_orderings(&["ruby".to_string()], pairs.len());
+        assert_eq!(orderings.len(), 2);
+        assert!(orderings.iter().all(|r| r.is_err()), "{orderings:?}");
+        let versions = brew.ask_versions(&["ruby".to_string()], 3);
+        assert_eq!(versions.len(), 3);
+        assert!(versions.iter().all(|r| r.is_err()), "{versions:?}");
+    }
+
+    #[test]
     fn compare_versions_errors_on_failure_or_unparseable_output() {
         for (stdout, status) in [
             ("", 1),

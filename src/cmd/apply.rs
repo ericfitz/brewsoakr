@@ -63,9 +63,8 @@ pub fn reinstall(
         ));
     }
     let plan_total = None;
-    let dry_run = false;
     let refused_only = only_own_tap_tokens(names);
-    if !dry_run && !refused_only {
+    if !refused_only {
         soaktap::maintain(
             lock,
             brew,
@@ -87,7 +86,7 @@ pub fn reinstall(
         inv,
         cfg,
         brew_verb: "reinstall",
-        soak: SoakTap::new(inv.soak_tap.as_ref(), tap_root, cache, dry_run),
+        soak: SoakTap::new(inv.soak_tap.as_ref(), tap_root, cache, false),
         verb: Verb::Reinstall,
         bare_run: false,
         force_cask: false,
@@ -96,7 +95,7 @@ pub fn reinstall(
         brew_status: None,
         brew_updated: None,
         counts: Counts {
-            dry_run,
+            dry_run: false,
             ..Counts::default()
         },
         done: BTreeMap::new(),
@@ -109,7 +108,7 @@ pub fn reinstall(
         origins: OriginRecords::load(cache),
         plan_total,
         plan_index: 0,
-        out: Section::new(out, report::soaked_header(Verb::Reinstall, dry_run, None)),
+        out: Section::new(out, report::soaked_header(Verb::Reinstall, false, None)),
     };
     if is_verbose(user_flags) {
         writeln!(
@@ -4592,7 +4591,12 @@ mod tests {
             tap: &Path,
             name: &str,
         ) {
+            // A stale file and an undo entry that tap maintenance would
+            // remove: the refusal must come before it.
+            crate::cmd::test_support::seed_stale_tap(tap, test_cache());
             let before = tree(tap);
+            let undo_before = tree(&test_cache().join(crate::soaktap::UNDO_DIR));
+            assert!(!before.is_empty() && !undo_before.is_empty());
             let r = try_reinstall(brew, git, snaps, tap, &[name], &["--dry-run"]);
             assert!(
                 matches!(&r, Err(Error::Usage(m)) if m.contains("no dry run")),
@@ -4601,6 +4605,10 @@ mod tests {
             assert!(reinstall_commands(brew).is_empty(), "{r:?}");
             assert!(visible(brew).is_empty(), "{:?}", visible(brew));
             assert_eq!(tree(tap), before);
+            assert_eq!(
+                tree(&test_cache().join(crate::soaktap::UNDO_DIR)),
+                undo_before
+            );
         }
 
         #[test]
@@ -4675,6 +4683,41 @@ mod tests {
                 ])],
                 "{text}"
             );
+        }
+
+        #[test]
+        fn reinstall_of_a_third_party_same_version_change_is_held_when_the_gate_fails() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = third_party_same_version_world(tap.path());
+            brew.by_name.insert(
+                "packer".into(),
+                Ok(crate::brew::ByName {
+                    tap: "hashicorp/tap".into(),
+                    version: "1.16.1".into(),
+                    same_source: false,
+                    installed_current: true,
+                    satisfied: true,
+                }),
+            );
+            let text = reinstall_with_flags(&brew, &git, &snaps, tap.path(), &["packer"], &[]);
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            assert!(text.contains("changed since the soaked cutoff"), "{text}");
+            assert!(summary_has(&text, "upgraded", "0"), "{text}");
+        }
+
+        #[test]
+        fn reinstall_of_a_same_version_change_is_held_when_the_tap_is_not_ready() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = reinstalled_alpha_world(tap.path());
+            brew.soak_tap = Some(crate::cmd::test_support::soak_tap_at(tap.path(), false));
+            let before = tree(tap.path());
+            let text =
+                reinstall_with_flags(&brew, &git, &core_snaps(), tap.path(), &["alpha"], &[]);
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            no_command_names(&brew, "alpha");
+            assert!(text.contains("brewsoak's tap is not ready"), "{text}");
+            assert!(summary_has(&text, "upgraded", "0"), "{text}");
+            assert_eq!(tree(tap.path()), before);
         }
 
         #[test]
