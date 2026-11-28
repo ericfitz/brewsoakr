@@ -133,6 +133,8 @@ the version moves. The label says why brewsoak tries; it does not make brew rein
 brewsoak should run `brew reinstall` for a same-version source change is a separate design question
 (issue #30, see "Open item").
 
+*2026-11-28: decided (issue #30, Option C); see 2026-11-28-issues-30-31-design.md. The #27 label now prints only on a named reinstall.*
+
 ## #24: when a tap file belongs to an installed package
 
 **Controller ruling.** Option B, no extra brew calls: a tap file counts as current when a keg's
@@ -419,6 +421,8 @@ One thing came up that this work does not decide, tracked in issue #30: for a sa
 change brew does nothing, so the package is planned and skipped on every run ("#27"). Running
 `brew reinstall` in that case would install the soaked change. It is a behavior change with a cost
 (a reinstall of every such package) and needs Eric's decision.
+
+*2026-11-28: decided (issue #30, Option C); see 2026-11-28-issues-30-31-design.md. The #27 label now prints only on a named reinstall.*
 
 ## Testing
 
