@@ -55,8 +55,15 @@ pub fn reinstall(
         return Err(Error::Usage("reinstall: no packages specified".into()));
     }
     validate_tokens(names)?;
+    // brew reinstall has no dry run, and every reinstall path here runs it,
+    // so dropping the flag would reinstall for real. The CLI refuses first.
+    if flags::is_dry_run(user_flags) {
+        return Err(Error::Usage(
+            "brew reinstall has no dry run (--dry-run / -n); not reinstalling".into(),
+        ));
+    }
     let plan_total = None;
-    let dry_run = flags::is_dry_run(user_flags);
+    let dry_run = false;
     let refused_only = only_own_tap_tokens(names);
     if !dry_run && !refused_only {
         soaktap::maintain(
@@ -1057,8 +1064,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                 Staged::Unchanged | Staged::Written => {}
             }
             if same_version_reinstall {
-                self.note_dropped_flags("reinstall", &install_flags, "soaked installs");
-                tap::brew_reinstall_args(pkg, &tap::soak_token(&pkg.name), &install_flags)
+                self.reinstall_args(pkg, &tap::soak_token(&pkg.name), &install_flags)
             } else {
                 let installed = self.inv.find_in(origin_tap, &pkg.name).is_some();
                 let verb = tap::soak_tap_verb(pkg.kind, installed);
@@ -1066,13 +1072,19 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                 tap::soak_tap_args(pkg, installed, &install_flags)
             }
         } else if same_version_reinstall {
-            self.note_dropped_flags("reinstall", &install_flags, "soaked installs");
-            tap::brew_reinstall_args(pkg, &pkg.name, &install_flags)
+            self.reinstall_args(pkg, &pkg.name, &install_flags)
         } else {
             self.note_dropped_flags("install", &install_flags, "soaked installs");
             tap::brew_install_args(pkg, &pkg.name, &install_flags)
         };
         self.record_gate_install(origin_tap, &pkg.name, pkg.kind, installing, cutoff, &args)
+    }
+
+    /// The `brew reinstall` of a same-version source change, with its
+    /// dropped flags noted.
+    fn reinstall_args(&mut self, pkg: &PkgRef, token: &str, flags: &[String]) -> Vec<String> {
+        self.note_dropped_flags("reinstall", flags, "soaked installs");
+        tap::brew_reinstall_args(pkg, token, flags)
     }
 
     fn collect_cutoff_deps(
@@ -3541,7 +3553,9 @@ mod tests {
     fn dry_run_never_maintains_the_tap() {
         use crate::cmd::test_support::{seed_stale_tap, tree};
         let undo = test_cache().join(crate::soaktap::UNDO_DIR);
-        for verb in ["upgrade", "install", "reinstall"] {
+        // `reinstall` has no dry run: it refuses one (see
+        // `dry_run_true_repair_reinstall_spawns_no_brew_reinstall`).
+        for verb in ["upgrade", "install"] {
             let tap = tempfile::tempdir().unwrap();
             seed_stale_tap(tap.path(), test_cache());
             let (tap_before, undo_before) = (tree(tap.path()), tree(&undo));
@@ -4497,10 +4511,10 @@ mod tests {
             assert_eq!(tree(tap.path()), before, "{text}");
         }
 
-        #[test]
-        fn reinstall_of_a_third_party_same_version_change_reinstalls_by_name() {
-            let tap = tempfile::tempdir().unwrap();
-            let (mut brew, git, snaps) = soak_and_packer_world(tap.path());
+        /// `soak_and_packer_world` with `packer` installed at the cutoff's
+        /// version over a different source, which brew names by tap.
+        fn third_party_same_version_world(tap: &Path) -> (MockBrew, InMemoryGit, Snapshots) {
+            let (mut brew, git, snaps) = soak_and_packer_world(tap);
             brew.installed.retain(|p| p.name != "packer");
             brew.installed.push(formula_pkg_from(
                 "packer",
@@ -4517,25 +4531,108 @@ mod tests {
                     satisfied: false,
                 }),
             );
+            (brew, git, snaps)
+        }
+
+        /// A named `reinstall` with user flags.
+        fn try_reinstall(
+            brew: &MockBrew,
+            git: &InMemoryGit,
+            snaps: &Snapshots,
+            tap: &Path,
+            names: &[&str],
+            flags: &[&str],
+        ) -> Result<String, Error> {
             let cfg = cfg24();
-            let inv = inv_from(&brew, &cfg);
+            let inv = inv_from(brew, &cfg);
             let lock = crate::lock::RunLock::for_tests();
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let flags = strs(flags);
             let mut out = Vec::new();
             reinstall(
                 &lock,
-                &brew,
-                &git,
-                &snaps,
+                brew,
+                git,
+                snaps,
                 test_cache(),
-                tap.path(),
+                tap,
                 &inv,
                 &cfg,
-                &["packer".to_string()],
-                &[],
+                &names,
+                &flags,
                 &mut out,
-            )
-            .unwrap();
-            let text = String::from_utf8(out).unwrap();
+            )?;
+            Ok(String::from_utf8(out).unwrap())
+        }
+
+        fn reinstall_with_flags(
+            brew: &MockBrew,
+            git: &InMemoryGit,
+            snaps: &Snapshots,
+            tap: &Path,
+            names: &[&str],
+            flags: &[&str],
+        ) -> String {
+            try_reinstall(brew, git, snaps, tap, names, flags).unwrap()
+        }
+
+        fn reinstall_commands(brew: &MockBrew) -> Vec<Vec<String>> {
+            visible(brew)
+                .into_iter()
+                .filter(|a| a.first().is_some_and(|v| v == "reinstall"))
+                .collect()
+        }
+
+        /// brew reinstall has no dry run, so brewsoak refuses one before any
+        /// brew command: not by dropping the flag and reinstalling for real.
+        fn assert_dry_run_refused(
+            brew: &MockBrew,
+            git: &InMemoryGit,
+            snaps: &Snapshots,
+            tap: &Path,
+            name: &str,
+        ) {
+            let before = tree(tap);
+            let r = try_reinstall(brew, git, snaps, tap, &[name], &["--dry-run"]);
+            assert!(
+                matches!(&r, Err(Error::Usage(m)) if m.contains("no dry run")),
+                "{r:?}"
+            );
+            assert!(reinstall_commands(brew).is_empty(), "{r:?}");
+            assert!(visible(brew).is_empty(), "{:?}", visible(brew));
+            assert_eq!(tree(tap), before);
+        }
+
+        #[test]
+        fn dry_run_reinstall_of_a_same_version_change_spawns_no_brew_reinstall() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git) = reinstalled_alpha_world(tap.path());
+            assert_dry_run_refused(&brew, &git, &core_snaps(), tap.path(), "alpha");
+        }
+
+        #[test]
+        fn dry_run_reinstall_of_a_third_party_same_version_change_spawns_no_brew_reinstall() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = third_party_same_version_world(tap.path());
+            assert_dry_run_refused(&brew, &git, &snaps, tap.path(), "packer");
+        }
+
+        #[test]
+        fn dry_run_true_repair_reinstall_spawns_no_brew_reinstall() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = soak_world(tap.path());
+            brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.2.0", "newsha"));
+            assert_dry_run_refused(&brew, &git, &core_snaps(), tap.path(), "alpha");
+            // The same run without the flag does reinstall.
+            reinstall_with_flags(&brew, &git, &core_snaps(), tap.path(), &["alpha"], &[]);
+            assert_eq!(reinstall_commands(&brew), [strs(&["reinstall", "alpha"])]);
+        }
+
+        #[test]
+        fn reinstall_of_a_third_party_same_version_change_reinstalls_by_name() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = third_party_same_version_world(tap.path());
+            let text = reinstall_with_flags(&brew, &git, &snaps, tap.path(), &["packer"], &[]);
             assert!(
                 visible(&brew).contains(&strs(&["reinstall", "--formula", "packer"])),
                 "{:?}\n{text}",
@@ -4550,6 +4647,59 @@ mod tests {
                 matches!((queried, ran), (Some(q), Some(r)) if q < r),
                 "{events:?}"
             );
+        }
+
+        #[test]
+        fn reinstall_of_a_cask_same_version_change_reinstalls_from_the_soak_tap() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = hello_world(tap.path(), true, "1.0.0");
+            for sha in ["caskcut", "caskhead"] {
+                git.insert_blob(
+                    sha,
+                    "Casks/font/font-h/font-hack.rb",
+                    cask_rb("font-hack", "1.1.0"),
+                );
+            }
+            brew.installed.push(cask_pkg_from(
+                "font-hack",
+                "homebrew/cask",
+                cask_rb("font-hack", "1.1.0").replace("cafebabe", "deadbeef"),
+            ));
+            let text = reinstall_with_flags(&brew, &git, &snaps, tap.path(), &["font-hack"], &[]);
+            assert_eq!(
+                reinstall_commands(&brew),
+                [strs(&[
+                    "reinstall",
+                    "--cask",
+                    "ericfitz/brewsoak/font-hack"
+                ])],
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn reinstall_of_a_same_version_change_filters_user_flags_for_reinstall() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git) = reinstalled_alpha_world(tap.path());
+            let text = reinstall_with_flags(
+                &brew,
+                &git,
+                &core_snaps(),
+                tap.path(),
+                &["alpha"],
+                &["--verbose", "--greedy"],
+            );
+            assert_eq!(
+                alpha_soak_commands(&brew),
+                [strs(&[
+                    "reinstall",
+                    "--formula",
+                    "--verbose",
+                    "ericfitz/brewsoak/alpha"
+                ])],
+                "{text}"
+            );
+            assert!(text.contains("--greedy"), "{text}");
         }
 
         #[test]
