@@ -353,7 +353,10 @@ has no soak snapshot this run, passes when brew counts it as up to date. When
 brew does not, the target is refused with
 ``cannot install <target>: dependency <dep>: tap <tap> could not be refreshed, and brew does not count the installed <dep> as up to date;`` (followed by the refresh error) or
 ``cannot install <target>: dependency <dep>: tap <tap> has no soak snapshot this run, and brew does not count the installed <dep> as up to date``,
-each followed by ``use `<bypass>` to bypass brewsoak.``
+each followed by ``use `<bypass>` to bypass brewsoak.`` When brew cannot answer
+the question at all, the target is held with
+``held <target>: dependency <dep>: brew could not describe it by name (<first line>)``,
+or with the untrusted-tap or tap-not-ready hold of that dependency's tap.
 
 For packages from the tap, the hold texts are:
 
@@ -369,7 +372,9 @@ For packages from the tap, the hold texts are:
   the package is already installed; brew's `Not upgrading <dep>, ...` line
   (without its `Warning: ` or `Error: ` prefix), when brew said it left the dependency
   alone; or `brew ran, but its keg is not from brewsoak's tap at the cutoff
-  version`, when brew reported success and the receipt check then failed.
+  version`, when brew reported success and the receipt check then failed. Each
+  reason may carry the suffix `; brew could not describe it by name (<first
+  line>)`, when brew could not answer the by-name check that follows.
 - `<name>: brew left the installed version in place: <reason>`. brew exited 0
   for a target but did not install it, so brewsoak counts it as `skipped`, not
   `upgraded`; it is not a failure and does not change the exit status. The
@@ -415,9 +420,10 @@ installs it)`, `info` shows `up to date (source changed; leave installed)`, and
 a bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
 saying so, and `install <name>` prints `<name> is already installed` before it.
 `brewsoak reinstall <name>` installs the soaked copy with `brew reinstall`. The
-package can stay listed when its bottle was not rebuilt with the source change:
-brew pours the old bottle, so the keg keeps the old formula copy. Otherwise it
-is installed when its version next changes.
+package may stay listed afterward when its bottle was not rebuilt with the
+source change: brew would then pour the old bottle and the keg would keep the
+old formula copy. That outcome is expected but has not been verified against
+real brew. Otherwise it is installed when its version next changes.
 
 brewsoak summarizes `brew`'s install output: one line announcing each package
 it changes, then a short line per download and install step. Bottle manifests,
