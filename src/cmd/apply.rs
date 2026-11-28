@@ -861,8 +861,13 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             }
             DesiredAction::HoldUnordered => {
                 let (installed_ver, cutoff_ver) = view_versions(&view);
+                let why = view
+                    .order_error
+                    .as_ref()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default();
                 self.defer_held(format!(
-                    "{name}: brew could not compare installed {installed_ver} with cutoff {cutoff_ver}; holding it"
+                    "{name}: brew could not compare installed {installed_ver} with cutoff {cutoff_ver}{why}; holding it"
                 ));
                 self.refused = true;
             }

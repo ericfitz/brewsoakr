@@ -176,7 +176,14 @@ pub fn outdated(
             | DesiredAction::RefuseYanked
             | DesiredAction::RefuseDeprecated
             | DesiredAction::HoldUnordered => {
-                if let Some(why) = hold_why(view.action) {
+                if let (DesiredAction::HoldUnordered, Some(reason)) =
+                    (view.action, &view.order_error)
+                {
+                    held.push(format!(
+                        "{}: could not compare the installed version with the cutoff (brew: {reason})",
+                        pkg.name
+                    ));
+                } else if let Some(why) = hold_why(view.action) {
                     held.push(format!("{}: {why}", pkg.name));
                 }
             }

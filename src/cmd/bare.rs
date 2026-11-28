@@ -195,6 +195,7 @@ mod tests {
             auto_updates,
             latest,
             soaking: false,
+            order_error: None,
         }
     }
 

@@ -644,6 +644,13 @@ pub struct MockBrew {
     pub orderings: BTreeMap<(String, String), Ordering>,
     /// Makes every `compare_versions` call fail with this message.
     pub compare_error: Option<String>,
+    /// Pairs `(installed, other)` brew cannot answer, with its text. A
+    /// `compare_versions` call that holds one fails with it; the call's other
+    /// pairs are remembered, as `ProcessBrew` remembers them.
+    pub failing_pairs: BTreeMap<(String, String), String>,
+    /// Sources `(url, tag)` brew cannot answer, with its text; as
+    /// `failing_pairs`.
+    pub failing_sources: BTreeMap<(String, Option<String>), String>,
     /// What `host_platform` reports; `None` means the host is unknown.
     pub host: Option<HostPlatform>,
     /// What `cask_languages` reports per installed cask token.
@@ -712,6 +719,8 @@ impl Default for MockBrew {
             kegs: BTreeMap::new(),
             orderings: BTreeMap::new(),
             compare_error: None,
+            failing_pairs: BTreeMap::new(),
+            failing_sources: BTreeMap::new(),
             host: None,
             cask_languages: BTreeMap::new(),
             cli_languages: Vec::new(),
@@ -1587,6 +1596,16 @@ impl Brew for MockBrew {
             }
             seen.extend(new.into_iter().cloned());
         }
+        drop(seen);
+        if let Some(message) = sources
+            .iter()
+            .find_map(|s| self.failing_sources.get(&(s.url.clone(), s.tag.clone())))
+        {
+            return Err(Error::Brew {
+                status: 0,
+                message: message.clone(),
+            });
+        }
         Ok(sources
             .iter()
             .map(|s| {
@@ -1620,6 +1639,15 @@ impl Brew for MockBrew {
         if let Some(message) = &self.compare_error {
             return Err(Error::Brew {
                 status: 1,
+                message: message.clone(),
+            });
+        }
+        if let Some(message) = pairs
+            .iter()
+            .find_map(|(_, a, b)| self.failing_pairs.get(&(a.clone(), b.clone())))
+        {
+            return Err(Error::Brew {
+                status: 0,
                 message: message.clone(),
             });
         }
@@ -5040,6 +5068,50 @@ esac
             Err("Error: nope".to_string())
         );
         assert!(failing.tap_info().expect("taps").is_empty());
+    }
+
+    #[test]
+    fn mock_compare_fails_only_calls_that_hold_a_failing_pair() {
+        let mut brew = MockBrew::new();
+        brew.failing_pairs.insert(
+            ("3.6.5".into(), "3.5.9".into()),
+            "Version must not be empty".into(),
+        );
+        brew.orderings
+            .insert(("1.0.0".into(), "1.1.0".into()), Ordering::Less);
+        let both = [
+            (PkgKind::Formula, "1.0.0".to_string(), "1.1.0".to_string()),
+            (PkgKind::Formula, "3.6.5".to_string(), "3.5.9".to_string()),
+        ];
+        match brew.compare_versions(&both) {
+            Err(Error::Brew { message, .. }) => assert_eq!(message, "Version must not be empty"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(brew.compare_versions(&both[..1]).unwrap(), [Ordering::Less]);
+    }
+
+    #[test]
+    fn mock_detect_fails_only_calls_that_hold_a_failing_source() {
+        let mut brew = MockBrew::new();
+        brew.failing_sources.insert(
+            ("https://x.test/b".into(), None),
+            "invalid %-encoding".into(),
+        );
+        brew.detections
+            .insert(("https://x.test/a".into(), None), "1.2".into());
+        let src = |u: &str| VersionSource {
+            url: u.to_string(),
+            tag: None,
+        };
+        let (a, b) = (src("https://x.test/a"), src("https://x.test/b"));
+        match brew.detect_versions(&[a.clone(), b]) {
+            Err(Error::Brew { message, .. }) => assert_eq!(message, "invalid %-encoding"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            brew.detect_versions(&[a]).unwrap(),
+            [Some("1.2".to_string())]
+        );
     }
 
     #[test]

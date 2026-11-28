@@ -95,6 +95,9 @@ pub(super) struct ResolvedView {
     /// At the cutoff, with a newer HEAD artifact still inside the soak window
     /// (`eligibility::newer_soaking`). Read it through `newer_soaking()`.
     pub(super) soaking: bool,
+    /// brew's reason (first line) when it could not order installed against
+    /// the cutoff; `None` when it answered or was not asked.
+    pub(super) order_error: Option<String>,
 }
 
 impl ResolvedView {
@@ -151,10 +154,16 @@ pub(super) fn settle_order(brew: &impl Brew, kind: PkgKind, view: &mut ResolvedV
     let Some(pair) = order_pair(kind, view) else {
         return;
     };
-    let order = brew
-        .compare_versions(std::slice::from_ref(&pair))
-        .ok()
-        .and_then(|answers| answers.into_iter().next());
+    let order = match brew.compare_versions(std::slice::from_ref(&pair)) {
+        Ok(answers) => answers.into_iter().next(),
+        Err(e) => {
+            view.order_error = Some(match e {
+                crate::error::Error::Brew { message, .. } => crate::error::first_line(&message),
+                other => crate::error::first_line(&other.to_string()),
+            });
+            None
+        }
+    };
     view.action = match order {
         Some(std::cmp::Ordering::Greater) => DesiredAction::LeaveNewerThanCutoff,
         Some(_) => DesiredAction::InstallCutoff,
@@ -340,6 +349,7 @@ pub(super) fn resolve_view_unordered(
         auto_updates,
         latest,
         soaking,
+        order_error: None,
     }))
 }
 
@@ -601,6 +611,7 @@ mod tests {
             auto_updates: false,
             latest: false,
             soaking: false,
+            order_error: None,
         }
     }
 
@@ -711,14 +722,71 @@ mod tests {
         );
         assert!(
             text.contains(
-                "openssl@3: brew could not compare installed 3.6.5 with cutoff 3.5.9; holding it"
+                "openssl@3: brew could not compare installed 3.6.5 with cutoff 3.5.9 (brew ruby exploded); holding it"
             ),
             "{text}"
         );
         assert!(summary_has(&text, "held", "1"), "{text}");
         let text = greedy_outdated(&brew, &git, &snaps, &[]);
         assert!(section_lines(&text, OUTDATED_HEADER).is_empty(), "{text}");
-        assert_eq!(section_lines(&text, "==> Held").len(), 1, "{text}");
+        assert_eq!(
+            section_lines(&text, "==> Held"),
+            [
+                "openssl@3: could not compare the installed version with the cutoff (brew: brew ruby exploded)"
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn one_unorderable_package_does_not_hold_the_others() {
+        let (mut brew, git, snaps) = openssl_repoint_world();
+        git.insert_blob(
+            "cutoffsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.1.0", "midsha"),
+        );
+        git.insert_blob(
+            "headsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.1.0", "midsha"),
+        );
+        brew.installed
+            .push(formula_pkg("wget", formula_rb("wget", "1.0.0", "oldsha")));
+        brew.failing_pairs.insert(
+            ("3.6.5".into(), "3.5.9".into()),
+            "Version must not be empty".into(),
+        );
+        let text = greedy_upgrade(&brew, &git, &snaps, &[]);
+        assert!(
+            text.contains(
+                "openssl@3: brew could not compare installed 3.6.5 with cutoff 3.5.9 (Version must not be empty); holding it"
+            ),
+            "{text}"
+        );
+        assert!(run_is_name_install(&lock_runs(&brew), "wget"), "{text}");
+        assert!(
+            !run_is_name_install(&lock_runs(&brew), "openssl@3"),
+            "{text}"
+        );
+        assert!(summary_has(&text, "held", "1"), "{text}");
+        assert_eq!(brew.compares.lock().unwrap()[0].len(), 2, "{text}");
+    }
+
+    #[test]
+    fn one_undetectable_source_does_not_cost_the_other_packages_their_versions() {
+        let (mut brew, git, snaps) = detect_world();
+        brew.detections.insert(
+            ("https://example.com/crafty-25.2.tar.gz".into(), None),
+            "d25.2".into(),
+        );
+        brew.failing_sources.insert(
+            ("https://example.com/crafty-25.3.tar.gz".into(), None),
+            "invalid %-encoding".into(),
+        );
+        let text = greedy_upgrade(&brew, &git, &snaps, &[]);
+        assert!(text.contains("18 -> 19"), "{text}");
+        assert!(!text.contains("d25.2"), "{text}");
     }
 
     #[test]
