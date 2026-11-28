@@ -149,8 +149,25 @@ pub(super) fn resolve_view(
 /// brewsoak never downgrades. `desired_action` says `InstallCutoff` for any
 /// installed version that differs from the cutoff, so ask brew which side is
 /// newer: an installed version strictly newer than the cutoff is left alone,
-/// and a comparison brew cannot make holds the package.
+/// and a comparison brew cannot make holds the package. An installed version
+/// equal to the cutoff's, with a different source, is left alone too: brew
+/// ignores such a change, so it is never planned as an install (issue #30).
 pub(super) fn settle_order(brew: &impl Brew, kind: PkgKind, view: &mut ResolvedView) {
+    if view.action == DesiredAction::InstallCutoff
+        && report::source_changed(
+            view.installed
+                .as_ref()
+                .map(report::identity_version)
+                .as_deref(),
+            view.cutoff
+                .as_ref()
+                .map(report::identity_version)
+                .as_deref(),
+        )
+    {
+        view.action = DesiredAction::LeaveSourceChanged;
+        return;
+    }
     let Some(pair) = order_pair(kind, view) else {
         return;
     };
@@ -172,8 +189,8 @@ pub(super) fn settle_order(brew: &impl Brew, kind: PkgKind, view: &mut ResolvedV
 }
 
 /// The versions to order for a would-be install over an installed version.
-/// An equal version string (a different artifact, same version) is an
-/// upgrade, and `:latest` has no order.
+/// An equal version string has no order (`settle_order` leaves a source change
+/// at the same version alone), and neither does `:latest`.
 pub(super) fn order_pair(kind: PkgKind, view: &ResolvedView) -> Option<crate::brew::VersionPair> {
     if view.action != DesiredAction::InstallCutoff {
         return None;
@@ -807,21 +824,57 @@ mod tests {
     }
 
     #[test]
-    fn same_version_with_a_different_artifact_still_upgrades_without_asking_brew() {
+    fn same_version_with_a_different_source_plans_no_install() {
+        // Regression test for #30: brew ignores a same-version source change,
+        // so planning an install only printed a warning.
         let (mut brew, git, snaps) = openssl_repoint_world();
         brew.installed = vec![formula_pkg(
             "openssl@3",
             formula_rb("openssl@3", "3.5.9", "oldsha"),
         )];
         let text = greedy_upgrade(&brew, &git, &snaps, &[]);
-        assert!(
-            run_is_name_install(&lock_runs(&brew), "openssl@3"),
-            "{text}"
-        );
+        let runs = lock_runs(&brew);
+        assert!(!run_is_name_install(&runs, "openssl@3"), "{text}");
+        let visible = brew.visible_runs.lock().unwrap().clone();
+        for args in runs.iter().chain(visible.iter()) {
+            let verb = args.first().map(String::as_str).unwrap_or_default();
+            assert!(
+                !matches!(verb, "install" | "upgrade" | "reinstall"),
+                "{args:?}\n{text}"
+            );
+        }
         assert!(
             brew.compares.lock().unwrap().is_empty(),
             "equal version strings are not compared"
         );
+        assert!(
+            text.contains("Upgrading soaked packages (0 of 1)"),
+            "{text}"
+        );
+        assert!(summary_has(&text, "upgraded", "0"), "{text}");
+        assert!(summary_has(&text, "already soaked", "1"), "{text}");
+        assert!(summary_has(&text, "skipped", "0"), "{text}");
+        assert!(
+            !text.contains("brew left the installed version in place"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn settle_order_leaves_a_same_version_change_and_nothing_else() {
+        let brew = MockBrew::new();
+        let mut view = cask_view("1.0", "1.0");
+        settle_order(&brew, PkgKind::Cask, &mut view);
+        assert_eq!(view.action, DesiredAction::LeaveSourceChanged);
+        assert!(brew.compares.lock().unwrap().is_empty());
+        for (installed, cutoff) in [
+            (":latest", ":latest"),
+            ("3.39.11,dy27whJwwmb,a", "3.39.11,8QQF2ciKqxM,a"),
+        ] {
+            let mut view = cask_view(installed, cutoff);
+            settle_order(&brew, PkgKind::Cask, &mut view);
+            assert_eq!(view.action, DesiredAction::InstallCutoff, "{installed}");
+        }
     }
 
     #[test]

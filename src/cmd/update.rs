@@ -100,6 +100,7 @@ pub(super) fn write_update_summary(
                 DesiredAction::LeaveAheadOfSoak => "ahead of soak",
                 DesiredAction::LeaveNewerThanCutoff => "newer than cutoff",
                 DesiredAction::HoldUnordered => "versions not comparable",
+                DesiredAction::LeaveSourceChanged => "source changed at the same version",
                 DesiredAction::LeaveAutoUpdates => "updates itself",
                 DesiredAction::RefuseDeprecated => "deprecated at HEAD",
             };
@@ -138,6 +139,7 @@ pub(super) fn write_update_summary(
             DesiredAction::NoOpAlreadySoaked
             | DesiredAction::LeaveAheadOfSoak
             | DesiredAction::LeaveNewerThanCutoff
+            | DesiredAction::LeaveSourceChanged
             | DesiredAction::LeaveAutoUpdates
             | DesiredAction::RefuseDeprecated
             | DesiredAction::HoldUnordered => {}
@@ -291,6 +293,48 @@ mod tests {
                     committer_time: now - Duration::hours(30),
                 },
             ],
+        }
+    }
+
+    #[test]
+    fn update_summary_leaves_a_same_version_change_out_of_every_section() {
+        let (mut brew, git) = crate::cmd::test_support::local_tap_world();
+        brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+        let inv = inv_from(&brew, &cfg24());
+        let cache = tempfile::tempdir().unwrap();
+        let classified =
+            classify_installed(&brew, &git, cache.path(), &core_snaps(), &inv).expect("classify");
+        assert!(
+            classified
+                .iter()
+                .any(|c| c.0 == "alpha" && c.1 == DesiredAction::LeaveSourceChanged),
+            "{classified:?}"
+        );
+        let mut out = Vec::new();
+        write_update_summary(
+            &brew,
+            &git,
+            cache.path(),
+            &core_snaps(),
+            &inv,
+            &[],
+            true,
+            &mut out,
+        )
+        .expect("summary");
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("alpha:")
+                    && l.ends_with("source changed at the same version")),
+            "{text}"
+        );
+        for header in [
+            "==> Became eligible",
+            "==> Still soaking",
+            "==> Gone at HEAD",
+        ] {
+            assert!(!text.contains(header), "{text}");
         }
     }
 

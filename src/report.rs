@@ -91,6 +91,7 @@ pub fn human_action(action: DesiredAction) -> &'static str {
         DesiredAction::LeaveAheadOfSoak => "ahead of soak (leave installed)",
         DesiredAction::LeaveAutoUpdates => "auto-updates (left to the app; name it to upgrade)",
         DesiredAction::LeaveNewerThanCutoff => "ahead of soak (newer than cutoff; leave installed)",
+        DesiredAction::LeaveSourceChanged => "up to date (source changed; leave installed)",
         DesiredAction::HoldUnordered => "held: could not compare versions",
         DesiredAction::RefuseTooNew => "held: too new",
         DesiredAction::RefuseYanked => "held: yanked",
@@ -174,6 +175,10 @@ pub fn evaluate_line(
             "ahead of soak; installed {} is newer than cutoff {}; {did}",
             inst.unwrap_or("?"),
             cut.unwrap_or("?")
+        ),
+        DesiredAction::LeaveSourceChanged => format!(
+            "up to date; installed {} has the cutoff's version and a changed source, which brew leaves alone; {did}",
+            inst.unwrap_or("?")
         ),
         DesiredAction::HoldUnordered => format!(
             "held; could not compare installed {} with cutoff {}; {did}",
@@ -335,7 +340,9 @@ impl Counts {
         match action {
             DesiredAction::InstallCutoff => self.upgraded += 1,
             DesiredAction::NoOpAlreadySoaked if soaking => self.soaking += 1,
-            DesiredAction::NoOpAlreadySoaked => self.soaked += 1,
+            DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged => {
+                self.soaked += 1
+            }
             DesiredAction::LeaveAheadOfSoak | DesiredAction::LeaveNewerThanCutoff => {
                 self.ahead += 1
             }
@@ -631,6 +638,37 @@ mod tests {
         assert_eq!(
             line,
             "liblinear: installing cutoff 2.50; installed 2.50 has the same version and a changed source; classified for info"
+        );
+    }
+
+    #[test]
+    fn evaluate_line_says_a_same_version_change_is_left() {
+        let (a, b) = (formula_sha("2.50", 0, "a"), formula_sha("2.50", 0, "b"));
+        let line = evaluate_line(
+            "liblinear",
+            DesiredAction::LeaveSourceChanged,
+            Some(&a),
+            Some(&b),
+            None,
+            false,
+            "left unchanged",
+        );
+        assert_eq!(
+            line,
+            "liblinear: up to date; installed 2.50 has the cutoff's version and a changed source, which brew leaves alone; left unchanged"
+        );
+    }
+
+    #[test]
+    fn counts_note_a_same_version_change_as_already_soaked() {
+        let mut counts = Counts::default();
+        counts.note(DesiredAction::LeaveSourceChanged, false);
+        assert_eq!(
+            counts,
+            Counts {
+                soaked: 1,
+                ..Counts::default()
+            }
         );
     }
 
