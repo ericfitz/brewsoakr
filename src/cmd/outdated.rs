@@ -16,19 +16,15 @@ use crate::snapshot::Snapshots;
 use std::io::Write;
 use std::path::Path;
 
-/// `name (installed) < cutoff`, or `name installed (source changed)` when both
-/// read the same version. A `:latest` cask has no version to order, and
+pub(super) const SOURCE_CHANGED_HEADER: &str = "==> Source changed (same version; left installed)";
+
+/// `name (installed) < cutoff`. A `:latest` cask has no version to order, and
 /// is listed only because its cutoff definition (url or sha) differs from the
 /// installed one, so say that in brew's own `outdated --verbose` style
 /// (`Cask#outdated_info`: `token (latest) != latest`, without the colon).
-const SOURCE_CHANGED_HEADER: &str = "==> Source changed (same version; left installed)";
-
 fn compare_line(name: &str, installed: &str, cmp: char, cutoff: &str) -> String {
     if crate::report::latest_redefined(Some(installed), Some(cutoff)) {
         return format!("{name} (latest) != latest (definition changed)");
-    }
-    if cmp == '<' && crate::report::source_changed(Some(installed), Some(cutoff)) {
-        return format!("{name} {installed} (source changed)");
     }
     format!("{name} ({installed}) {cmp} {cutoff}")
 }

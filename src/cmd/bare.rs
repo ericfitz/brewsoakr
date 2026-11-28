@@ -140,11 +140,12 @@ mod tests {
     use crate::eligibility::DesiredAction;
     use crate::git::InMemoryGit;
 
+    use crate::cmd::outdated::SOURCE_CHANGED_HEADER;
     use crate::cmd::test_support::{
         AUTO_UPDATES_HEADER, OUTDATED_HEADER, auto_updates_world, cask_rb, cfg24, formula_pkg,
         formula_pkg_from, formula_rb, greedy, greedy_outdated, greedy_upgrade, greedy_world,
-        inv_from, lock_runs, openssl_is_newer, run_is_name_install, section_lines, tap_snaps,
-        tapped, test_cache,
+        inv_from, lock_runs, openssl_is_newer, run_is_name_install, same_version_cask_world,
+        section_lines, tap_snaps, tapped, test_cache,
     };
     use crate::cmd::upgrade::upgrade;
     use crate::cmd::view::ResolvedView;
@@ -542,6 +543,44 @@ mod tests {
             bare_action(&view, greedy(&["--greedy"])),
             DesiredAction::InstallCutoff
         );
+    }
+
+    #[test]
+    fn bare_action_keeps_a_same_version_change_for_a_self_updating_cask() {
+        let view = greedy_view(DesiredAction::LeaveSourceChanged, true, false);
+        for argv in [
+            &[][..],
+            &["--greedy"][..],
+            &["--greedy-latest"][..],
+            &["--greedy-auto-updates"][..],
+        ] {
+            assert_eq!(
+                bare_action(&view, greedy(argv)),
+                DesiredAction::LeaveSourceChanged,
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_self_updating_cask_with_a_same_version_change_is_left_and_listed() {
+        let (brew, git, snaps) = same_version_cask_world();
+        for argv in [&[][..], &["--greedy"][..]] {
+            let text = greedy_upgrade(&brew, &git, &snaps, argv);
+            assert!(!run_is_name_install(&lock_runs(&brew), "alt-tab"), "{text}");
+            assert!(summary_has(&text, "already soaked", "1"), "{text}");
+            assert!(summary_has(&text, "auto-updates", "0"), "{text}");
+            let text = greedy_outdated(&brew, &git, &snaps, argv);
+            assert!(
+                section_lines(&text, AUTO_UPDATES_HEADER).is_empty(),
+                "{text}"
+            );
+            assert_eq!(
+                section_lines(&text, SOURCE_CHANGED_HEADER),
+                ["alt-tab 7.38.1"],
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -1139,18 +1139,15 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         if counted_here {
             let from = installed_id.as_ref().map(report::identity_version);
             let to = want.as_ref().map(report::identity_version);
-            let changed = report::source_changed(from.as_deref(), to.as_deref());
             let versions = match (from, to) {
-                (Some(_), Some(to)) if changed => format!(" {to}"),
                 (Some(from), Some(to)) => format!(" {from} -> {to}"),
                 (Some(from), None) => format!(" {from}"),
                 (None, Some(to)) => format!(" {to}"),
                 (None, None) => String::new(),
             };
-            let why = if changed { "source changed; " } else { "" };
             writeln!(
                 self.out,
-                "upgrading {dep}{versions} ({why}dependency of {target})"
+                "upgrading {dep}{versions} (dependency of {target})"
             )?;
             self.counts.upgraded += 1;
             self.counted_deps.insert(dep.to_string());

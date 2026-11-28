@@ -114,9 +114,6 @@ pub fn compact_info_line(
             if latest_redefined(Some(&inst), Some(&cut)) {
                 return format!("{name}  {inst}  definition changed; would reinstall");
             }
-            if source_changed(Some(&inst), Some(&cut)) {
-                return format!("{name}  {inst}  would upgrade (source changed)");
-            }
             format!("{name}  {inst}  would upgrade to {cut}")
         }
         _ => format!("{name}  {inst}  {}", human_action(action)),
@@ -596,21 +593,24 @@ mod tests {
     }
 
     #[test]
-    fn compact_info_line_labels_a_same_version_change() {
+    fn compact_info_line_shows_a_same_version_change_as_up_to_date() {
         let line = compact_info_line(
             "liblinear",
             Some(&formula_sha("2.50", 0, "a")),
             Some(&formula_sha("2.50", 0, "b")),
-            DesiredAction::InstallCutoff,
+            DesiredAction::LeaveSourceChanged,
         );
-        assert_eq!(line, "liblinear  2.50  would upgrade (source changed)");
+        assert_eq!(
+            line,
+            "liblinear  2.50  up to date (source changed; leave installed)"
+        );
         let line = compact_info_line(
-            "x",
-            Some(&formula_sha("1.0", 1, "a")),
-            Some(&formula_sha("1.0", 1, "b")),
+            "liblinear",
+            Some(&formula_sha("2.49", 0, "a")),
+            Some(&formula_sha("2.50", 0, "b")),
             DesiredAction::InstallCutoff,
         );
-        assert_eq!(line, "x  1.0_1  would upgrade (source changed)");
+        assert_eq!(line, "liblinear  2.49  would upgrade to 2.50");
     }
 
     #[test]

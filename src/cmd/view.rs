@@ -604,9 +604,9 @@ mod tests {
     use crate::cmd::apply::reinstall;
     use crate::cmd::test_support::{
         OUTDATED_HEADER, cask_rb, cfg24, core_snaps, formula_pkg, formula_rb, greedy_outdated,
-        greedy_upgrade, greedy_world, inv_from, lock_runs, many_detect_world, openssl_is_newer,
-        openssl_repoint_world, run_is_name_install, section_lines, spawns, test_cache,
-        upgrade_names,
+        greedy_upgrade, greedy_world, inv_from, local_tap_world, lock_runs, many_detect_world,
+        openssl_is_newer, openssl_repoint_world, run_is_name_install, section_lines, spawns,
+        test_cache, upgrade_names,
     };
     use crate::cmd::upgrade::upgrade;
 
@@ -821,6 +821,43 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(OPENSSL_NOTE), "{text}");
+    }
+
+    fn revision_view(installed: String) -> ResolvedView {
+        let rev = |sha: &str| {
+            format!(
+                "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"{sha}\"\n  revision 1\nend\n"
+            )
+        };
+        let (mut brew, git) = local_tap_world();
+        git.insert_blob("cutoffsha", "Formula/a/alpha.rb", rev("midsha"));
+        git.insert_blob("headsha", "Formula/a/alpha.rb", rev("midsha"));
+        brew.installed = vec![];
+        resolve_view(
+            &brew,
+            &git,
+            &core_snaps(),
+            test_cache(),
+            "homebrew/core",
+            "alpha",
+            PkgKind::Formula,
+            Some(&installed),
+        )
+        .unwrap()
+        .expect("parseable")
+    }
+
+    #[test]
+    fn a_revision_on_both_sides_is_still_the_same_version() {
+        let rev_old = "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"oldsha\"\n  revision 1\nend\n";
+        let view = revision_view(rev_old.to_string());
+        assert_eq!(view.action, DesiredAction::LeaveSourceChanged);
+    }
+
+    #[test]
+    fn a_revision_bump_is_still_an_upgrade() {
+        let view = revision_view(formula_rb("alpha", "1.1.0", "midsha"));
+        assert_eq!(view.action, DesiredAction::InstallCutoff);
     }
 
     #[test]

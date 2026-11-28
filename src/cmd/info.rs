@@ -222,14 +222,8 @@ pub fn info(
                         .map(report::identity_version)
                         .as_deref(),
                 );
-            let installed_ver = view.installed.as_ref().map(report::identity_version);
-            let cutoff_ver = view.cutoff.as_ref().map(report::identity_version);
             if redefined {
                 writeln!(out, "action: would reinstall (latest definition changed)")?;
-            } else if view.action == DesiredAction::InstallCutoff
-                && report::source_changed(installed_ver.as_deref(), cutoff_ver.as_deref())
-            {
-                writeln!(out, "action: would upgrade (source changed)")?;
             } else {
                 let soaking = view
                     .soaking_label()
