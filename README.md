@@ -407,12 +407,12 @@ not hold anything.
 
 ## Output
 
-A package whose file changed without a version change (a new `sha256` or `url`
-at the same version) is left as it is, because brew itself ignores such a
+A package whose file changed without a version change (a new `sha256`, or for a
+cask a new `url`, at the same version) is left as it is, because brew itself ignores such a
 change. `outdated` lists it under `==> Source changed (same version; left
 installed)`, `info` shows `up to date (source changed; leave installed)`, and a
-bare `upgrade` counts it as `already soaked`. `upgrade <name>` or
-`install <name>` prints one note saying so. It is installed when its version
+bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
+saying so, and `install <name>` prints `<name> is already installed` before it. It is installed when its version
 next changes.
 
 brewsoak summarizes `brew`'s install output: one line announcing each package
