@@ -212,7 +212,7 @@ packages (brew decides; runs brew install and brew upgrade)`.
 | `--version` / `-V` | Print `brewsoak <version>`. |
 | `--help` / `-h` | brewsoak help. `help install` is soak-aware; `help services` is `brew help`. |
 
-Other flags (`--debug`, …) are forwarded to `brew`. `--formula`, `--formulae`, `--cask` and `--casks` are not forwarded to the per-package `brew` commands brewsoak runs, because brewsoak adds the flag for the package's own kind: a soaked install or upgrade, and each kind group of the no-soak step when a run has both formulae and casks. They still choose the kind of a name you type (`--cask` or `--formula`).
+Other flags (`--debug`, …) are forwarded to `brew`. `--formula`, `--formulae`, `--cask` and `--casks` are not forwarded to the per-package `brew` commands brewsoak runs, because brewsoak adds the flag for the package's own kind: a soaked install or upgrade, every third-party package in the no-soak step and in a true repair (`reinstall` of a package at HEAD), which go by bare name with their own kind flag, and each kind group of the no-soak step when a run has both formulae and casks. A no-soak run of one kind of core, cask or official package forwards your flag. Your flag still chooses the kind of a name you type (`--cask` or `--formula`), including a third-party no-soak package that is not installed.
 With no names, `upgrade`, `outdated` and `info` consider only that kind; giving
 one of each is a usage error (`--formula and --cask are mutually exclusive`), as
 in brew. A bare `info` resolves each package by its own kind.
