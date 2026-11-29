@@ -66,14 +66,30 @@ end"#;
 /// One entry's failure: brew's exit status (0 when the reason came from a row) and why.
 type EntryFailure = (i32, String);
 
-/// The failure of an entry the script printed no row for.
-const NO_BATCH_ROW: &str = "brew ruby gave no answer for this entry";
+/// Why an entry of a keyed batch script has no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RowError {
+    /// The script printed no row for the entry.
+    Missing,
+    /// The entry's row failed: an `ERR` row's message, or a malformed or doubled row.
+    Message(String),
+}
+
+impl RowError {
+    /// The text shown to the user.
+    fn text(self) -> String {
+        match self {
+            Self::Missing => "brew ruby gave no answer for this entry".to_string(),
+            Self::Message(text) => text,
+        }
+    }
+}
 
 /// One result per entry `0..count` of a keyed batch script: the value of its
 /// `OK <i> <value>` row, or why it has none. Rows are matched by index, never
 /// by position; a line that is not a row for an index below `count` is ignored.
-pub(crate) fn parse_indexed_rows(stdout: &str, count: usize) -> Vec<Result<String, String>> {
-    let mut rows: Vec<Vec<Result<String, String>>> = vec![Vec::new(); count];
+pub(crate) fn parse_indexed_rows(stdout: &str, count: usize) -> Vec<Result<String, RowError>> {
+    let mut rows: Vec<Vec<Result<String, RowError>>> = vec![Vec::new(); count];
     for line in stdout.lines() {
         // Not trimmed first: an empty value is a trailing tab.
         let fields: Vec<&str> = line.split('\t').collect();
@@ -92,20 +108,25 @@ pub(crate) fn parse_indexed_rows(stdout: &str, count: usize) -> Vec<Result<Strin
             ("ERR", [class, message @ ..]) if !message.is_empty() => {
                 let message = message.join(" ");
                 let message = message.trim();
-                Err(if message.is_empty() {
+                Err(RowError::Message(if message.is_empty() {
                     class.trim().to_string()
                 } else {
                     message.to_string()
-                })
+                }))
             }
-            _ => Err(format!("unparseable brew ruby row: {}", line.trim())),
+            _ => Err(RowError::Message(format!(
+                "unparseable brew ruby row: {}",
+                line.trim()
+            ))),
         });
     }
     rows.into_iter()
         .map(|mut found| match found.len() {
-            0 => Err(NO_BATCH_ROW.to_string()),
+            0 => Err(RowError::Missing),
             1 => found.remove(0),
-            _ => Err("brew ruby answered this entry more than once".to_string()),
+            _ => Err(RowError::Message(
+                "brew ruby answered this entry more than once".to_string(),
+            )),
         })
         .collect()
 }
@@ -120,14 +141,14 @@ fn entry_failure(e: Error) -> EntryFailure {
 
 /// `parse_indexed_rows` of a finished run. Rows are used whatever the exit
 /// status; when the script failed, an entry with no row gets brew's status and
-/// failure text (`brew_fail`) instead of `NO_BATCH_ROW`.
+/// failure text (`brew_fail`) instead of the missing-row text.
 fn indexed_answers(output: &Output, count: usize) -> Vec<Result<String, EntryFailure>> {
     let failure = (!output.status.success()).then(|| entry_failure(brew_fail(output)));
     parse_indexed_rows(&String::from_utf8_lossy(&output.stdout), count)
         .into_iter()
         .map(|answer| match answer {
-            Err(text) if text == NO_BATCH_ROW => Err(failure.clone().unwrap_or((0, text))),
-            other => other.map_err(|text| (0, text)),
+            Err(RowError::Missing) => Err(failure.clone().unwrap_or((0, RowError::Missing.text()))),
+            other => other.map_err(|e| (0, e.text())),
         })
         .collect()
 }
@@ -3764,7 +3785,7 @@ done
             vec![
                 Ok("1".to_string()),
                 Ok("-1".to_string()),
-                Err("brew ruby gave no answer for this entry".to_string())
+                Err(RowError::Missing)
             ]
         );
     }
@@ -3775,8 +3796,10 @@ done
         assert_eq!(
             parse_indexed_rows(stdout, 2),
             vec![
-                Err("brew ruby answered this entry more than once".to_string()),
-                Err("Version must not be empty".to_string())
+                Err(RowError::Message(
+                    "brew ruby answered this entry more than once".to_string()
+                )),
+                Err(RowError::Message("Version must not be empty".to_string()))
             ]
         );
     }
@@ -3787,8 +3810,12 @@ done
             parse_indexed_rows("OK\t0\t\nOK\t1\nERR\t2\tArgumentError\n", 3),
             vec![
                 Ok(String::new()),
-                Err("unparseable brew ruby row: OK\t1".to_string()),
-                Err("unparseable brew ruby row: ERR\t2\tArgumentError".to_string())
+                Err(RowError::Message(
+                    "unparseable brew ruby row: OK\t1".to_string()
+                )),
+                Err(RowError::Message(
+                    "unparseable brew ruby row: ERR\t2\tArgumentError".to_string()
+                ))
             ]
         );
     }
@@ -3805,6 +3832,20 @@ done
         assert_eq!(
             indexed_answers(&output_of(0, "OK\t0\t1\n", ""), 2)[1],
             Err((0, "brew ruby gave no answer for this entry".to_string()))
+        );
+    }
+
+    #[test]
+    fn an_err_row_worded_like_the_missing_row_text_is_not_a_missing_row() {
+        // A real ERR row keeps its own message even when the script failed and
+        // brew's failure text would replace a genuinely missing row.
+        let stdout = "ERR\t0\tRuntimeError\tbrew ruby gave no answer for this entry\n";
+        assert_eq!(
+            indexed_answers(&output_of(1, stdout, "Error: boom\n"), 2),
+            vec![
+                Err((0, "brew ruby gave no answer for this entry".to_string())),
+                Err((1, "Error: boom".to_string()))
+            ]
         );
     }
 
