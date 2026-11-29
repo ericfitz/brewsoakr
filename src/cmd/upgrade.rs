@@ -267,7 +267,7 @@ mod tests {
         assert!(summary_has(&text, "already soaked", "0"), "{text}");
         assert!(
             text.contains(
-                "wget: 1.2.0 is still in the 24h soak window; installed 1.1.0 is the newest soaked version"
+                "wget: 1.2.0 is still in the 24h soak window; installed 1.1.0 is at the cutoff version"
             ),
             "{text}"
         );

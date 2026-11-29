@@ -4668,7 +4668,7 @@ mod tests {
             assert!(!r.refused, "{text}");
             let source = text.find(ALPHA_SOURCE_NOTE).expect(&text);
             let soaking = text
-                .find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is the newest soaked version")
+                .find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is at the cutoff version")
                 .expect(&text);
             assert!(source < soaking, "{text}");
             assert!(summary_has(&text, "soaking", "1"), "{text}");
@@ -4736,7 +4736,7 @@ mod tests {
                 "{text}"
             );
             let source = text.find(ALPHA_SOURCE_NOTE).expect(&text);
-            let soaking = text.find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is the newest soaked version").expect(&text);
+            let soaking = text.find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is at the cutoff version").expect(&text);
             assert!(source < soaking, "{text}");
             assert!(summary_has(&text, "soaking", "1"), "{text}");
             assert!(alpha_soak_commands(&brew).is_empty(), "{text}");

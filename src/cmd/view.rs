@@ -209,6 +209,8 @@ pub(super) fn order_pair(kind: PkgKind, view: &ResolvedView) -> Option<crate::br
             *v = v.split(',').next().unwrap_or_default().to_string();
         }
     }
+    // A cask's `version "latest"` is already `:latest` (`identity::parse_cask`);
+    // the bare string is for a formula, whose version is not normalized.
     let latest = |v: &str| v == ":latest" || v == "latest";
     if installed == cutoff || latest(&installed) || latest(&cutoff) {
         return None;

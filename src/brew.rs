@@ -76,10 +76,11 @@ pub(crate) enum RowError {
 }
 
 impl RowError {
-    /// The text shown to the user.
-    fn text(self) -> String {
+    /// The text shown to the user; `what` names the thing that has no row
+    /// (`entry` for an indexed script, `name` for a loader script).
+    fn text(self, what: &str) -> String {
         match self {
-            Self::Missing => "brew ruby gave no answer for this entry".to_string(),
+            Self::Missing => format!("brew ruby gave no answer for this {what}"),
             Self::Message(text) => text,
         }
     }
@@ -147,8 +148,10 @@ fn indexed_answers(output: &Output, count: usize) -> Vec<Result<String, EntryFai
     parse_indexed_rows(&String::from_utf8_lossy(&output.stdout), count)
         .into_iter()
         .map(|answer| match answer {
-            Err(RowError::Missing) => Err(failure.clone().unwrap_or((0, RowError::Missing.text()))),
-            other => other.map_err(|e| (0, e.text())),
+            Err(RowError::Missing) => Err(failure
+                .clone()
+                .unwrap_or((0, RowError::Missing.text("entry")))),
+            other => other.map_err(|e| (0, e.text("entry"))),
         })
         .collect()
 }
@@ -242,25 +245,6 @@ pub(crate) struct Loaded {
 /// One name's `BY_NAME_RUBY` answer, or brew's reason it has none.
 type LoadedAnswer = Result<Loaded, String>;
 
-/// Why a name of a loader script has no answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LoaderError {
-    /// The script printed no row for the name.
-    Missing,
-    /// The name's row failed: an `ERR` row's message, or a malformed or doubled row.
-    Message(String),
-}
-
-impl LoaderError {
-    /// The text shown to the user.
-    fn text(self) -> String {
-        match self {
-            Self::Missing => "brew ruby gave no answer for this name".to_string(),
-            Self::Message(text) => text,
-        }
-    }
-}
-
 /// One answer per `asked` `(kind, name)` from `BY_NAME_RUBY` output. The
 /// `asked` entries must be unique: a row is consumed by the first entry that
 /// asks for it, so a repeated entry gets "no answer". Rows are matched by
@@ -270,23 +254,23 @@ impl LoaderError {
 pub(crate) fn parse_by_name_lines(
     stdout: &str,
     asked: &[(PkgKind, String)],
-) -> Vec<Result<Loaded, LoaderError>> {
-    let mut rows: HashMap<(&str, &str), Vec<Result<Loaded, LoaderError>>> = HashMap::new();
+) -> Vec<Result<Loaded, RowError>> {
+    let mut rows: HashMap<(&str, &str), Vec<Result<Loaded, RowError>>> = HashMap::new();
     for line in stdout.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() >= 3 && matches!(fields[0], "OK" | "ERR") {
             rows.entry((fields[1], fields[2]))
                 .or_default()
-                .push(parse_by_name_row(&fields).map_err(LoaderError::Message));
+                .push(parse_by_name_row(&fields).map_err(RowError::Message));
         }
     }
     asked
         .iter()
         .map(
             |(kind, name)| match rows.remove(&(kind_tag(*kind), name.as_str())) {
-                None => Err(LoaderError::Missing),
+                None => Err(RowError::Missing),
                 Some(mut found) if found.len() == 1 => found.remove(0),
-                Some(_) => Err(LoaderError::Message(
+                Some(_) => Err(RowError::Message(
                     "brew ruby answered this name more than once".to_string(),
                 )),
             },
@@ -349,10 +333,10 @@ fn by_name_answers(output: &Output, asking: &[(PkgKind, String)]) -> Vec<Result<
 
 /// An answer error as text: a missing row gets brew's failure text when the
 /// script failed, anything else keeps its own text.
-fn missing_or(e: LoaderError, failure: &Option<String>) -> String {
+fn missing_or(e: RowError, failure: &Option<String>) -> String {
     match (e, failure) {
-        (LoaderError::Missing, Some(text)) => text.clone(),
-        (e, _) => e.text(),
+        (RowError::Missing, Some(text)) => text.clone(),
+        (e, _) => e.text("name"),
     }
 }
 
@@ -429,27 +413,24 @@ pub struct TapQuery {
 /// never by position: a missing or duplicated row is that query's `Err`, and a
 /// line that is not a row for an asked query (a stray brew message, a row for
 /// another name) is never assigned. The `asked` entries must be unique.
-pub(crate) fn parse_tap_lines(
-    stdout: &str,
-    asked: &[TapQuery],
-) -> Vec<Result<String, LoaderError>> {
-    type Rows<'a> = HashMap<(&'a str, &'a str, &'a str), Vec<Result<String, LoaderError>>>;
+pub(crate) fn parse_tap_lines(stdout: &str, asked: &[TapQuery]) -> Vec<Result<String, RowError>> {
+    type Rows<'a> = HashMap<(&'a str, &'a str, &'a str), Vec<Result<String, RowError>>>;
     let mut rows: Rows = HashMap::new();
     for line in stdout.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() >= 4 && matches!(fields[0], "OK" | "ERR") {
             rows.entry((fields[1], fields[2], fields[3]))
                 .or_default()
-                .push(parse_tap_row(&fields).map_err(LoaderError::Message));
+                .push(parse_tap_row(&fields).map_err(RowError::Message));
         }
     }
     asked
         .iter()
         .map(
             |q| match rows.remove(&(kind_tag(q.kind), q.method.tag(), q.name.as_str())) {
-                None => Err(LoaderError::Missing),
+                None => Err(RowError::Missing),
                 Some(mut found) if found.len() == 1 => found.remove(0),
-                Some(_) => Err(LoaderError::Message(
+                Some(_) => Err(RowError::Message(
                     "brew ruby answered this name more than once".to_string(),
                 )),
             },
@@ -2698,7 +2679,7 @@ mod tests {
     ) -> Vec<Result<Loaded, String>> {
         parse_by_name_lines(stdout, asked)
             .into_iter()
-            .map(|a| a.map_err(LoaderError::text))
+            .map(|a| a.map_err(|e| e.text("name")))
             .collect()
     }
 
@@ -2706,7 +2687,7 @@ mod tests {
     fn text_tap_lines(stdout: &str, asked: &[TapQuery]) -> Vec<Result<String, String>> {
         parse_tap_lines(stdout, asked)
             .into_iter()
-            .map(|a| a.map_err(LoaderError::text))
+            .map(|a| a.map_err(|e| e.text("name")))
             .collect()
     }
 
@@ -5762,14 +5743,14 @@ esac
     fn parse_tap_lines_does_not_answer_one_method_with_the_other() {
         let out = "OK\tformula\tbottle\ta\thomebrew/core\n";
         let got = parse_tap_lines(out, &resolve_q(&["a"]));
-        assert_eq!(got[0], Err(LoaderError::Missing));
+        assert_eq!(got[0], Err(RowError::Missing));
     }
 
     #[test]
     fn parse_tap_lines_missing_row_is_err_and_rows_match_by_key_not_position() {
         let out = "OK\tformula\tresolve\tb\tacme/two\n";
         let got = parse_tap_lines(out, &resolve_q(&["a", "b"]));
-        assert_eq!(got[0], Err(LoaderError::Missing));
+        assert_eq!(got[0], Err(RowError::Missing));
         assert_eq!(got[1], Ok("acme/two".to_string()));
     }
 

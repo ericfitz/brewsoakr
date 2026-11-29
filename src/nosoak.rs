@@ -417,12 +417,15 @@ pub fn run_step_after(
         .collect();
     let targets: &[Target] = &seeded;
     result.count = targets.len();
-    let tokens: Vec<String> = targets.iter().map(target_token).collect();
 
     if !updated && let Some(code) = brew_update(brew, out)? {
         result.notes.push(format!(
             "no-soak: brew update failed (exit {code}); not {verb}d: {}",
-            tokens.join(", ")
+            targets
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
         result.status = Some(code);
         result.no_result = targets.len();
@@ -1826,8 +1829,7 @@ Error: formula-b: boom\n"
         assert!(
             r.notes
                 .iter()
-                .any(|n| n.contains("brew update failed (exit 3)")
-                    && n.contains("ericfitz/tap/brewsoak, wget")),
+                .any(|n| n.contains("brew update failed (exit 3)") && n.contains("brewsoak, wget")),
             "{:?}",
             r.notes
         );

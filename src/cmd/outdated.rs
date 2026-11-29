@@ -248,7 +248,7 @@ pub fn outdated(
     write_section_always(out, "==> Held", &held)?;
     write_section(
         out,
-        "==> Soaking (installed is the newest soaked version)",
+        "==> Soaking (installed is at the cutoff version)",
         &soaking,
     )?;
     write_section(out, SOURCE_CHANGED_HEADER, &source_changed)?;
@@ -407,7 +407,7 @@ mod tests {
         let text = String::from_utf8(out).expect("utf8");
         assert!(
             text.contains(
-                "==> Soaking (installed is the newest soaked version)\nwget (1.1.0) -> 1.2.0\n"
+                "==> Soaking (installed is at the cutoff version)\nwget (1.1.0) -> 1.2.0\n"
             ),
             "{text}"
         );
@@ -447,10 +447,7 @@ mod tests {
         .expect("outdated");
         let text = String::from_utf8(out).expect("utf8");
         assert_eq!(
-            section_lines(
-                &text,
-                "==> Soaking (installed is the newest soaked version)"
-            ),
+            section_lines(&text, "==> Soaking (installed is at the cutoff version)"),
             ["wget (1.1.0) -> 1.2.0"],
             "{text}"
         );

@@ -65,7 +65,7 @@ pub fn soaking_label(cutoff: &PkgIdentity, head: &PkgIdentity) -> String {
 /// A named package left at its cutoff while a newer artifact soaks.
 pub fn soaking_note(name: &str, installed: &str, label: &str, hours: SoakHours) -> String {
     format!(
-        "{name}: {label} is still in the {}h soak window; installed {installed} is the newest soaked version",
+        "{name}: {label} is still in the {}h soak window; installed {installed} is at the cutoff version",
         hours.get()
     )
 }
