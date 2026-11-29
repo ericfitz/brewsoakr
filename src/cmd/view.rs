@@ -828,12 +828,14 @@ mod tests {
         assert!(text.contains(OPENSSL_NOTE), "{text}");
     }
 
+    /// An alpha 1.1.0 formula at revision 1 with the given source hash.
+    fn rev(sha: &str) -> String {
+        format!(
+            "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"{sha}\"\n  revision 1\nend\n"
+        )
+    }
+
     fn revision_view(installed: String) -> ResolvedView {
-        let rev = |sha: &str| {
-            format!(
-                "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"{sha}\"\n  revision 1\nend\n"
-            )
-        };
         let (mut brew, git) = local_tap_world();
         git.insert_blob("cutoffsha", "Formula/a/alpha.rb", rev("midsha"));
         git.insert_blob("headsha", "Formula/a/alpha.rb", rev("midsha"));
@@ -854,8 +856,7 @@ mod tests {
 
     #[test]
     fn a_revision_on_both_sides_is_still_the_same_version() {
-        let rev_old = "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"oldsha\"\n  revision 1\nend\n";
-        let view = revision_view(rev_old.to_string());
+        let view = revision_view(rev("oldsha"));
         assert_eq!(view.action, DesiredAction::LeaveSourceChanged);
     }
 
