@@ -2362,6 +2362,28 @@ Error: formula-b: boom\n"
     }
 
     #[test]
+    fn an_installed_third_party_package_keeps_its_installed_kind_under_a_contrary_flag() {
+        // The flag only seeds an unknown kind: an installed formula is asked
+        // and run as a formula although the user typed --cask.
+        let brew = answering(&[
+            (PkgKind::Formula, "tool", "acme/tap"),
+            (PkgKind::Cask, "tool", "acme/tap"),
+        ]);
+        let r = step(
+            &brew,
+            "upgrade",
+            &["--cask"],
+            &[typed("acme/tap", "tool", PkgKind::Formula)],
+        );
+        assert_eq!(runs(&brew)[1], strs(&["upgrade", "--formula", "tool"]));
+        assert_eq!((r.count, r.held), (1, 0));
+        assert_eq!(
+            asked(&brew),
+            vec![(PkgKind::Formula, TapMethod::Resolve, "tool".to_string())]
+        );
+    }
+
+    #[test]
     fn the_users_kind_flag_is_dropped_where_a_bare_group_carries_its_own() {
         let brew = answering(&[(PkgKind::Formula, "terraform", "hashicorp/tap")]);
         step(

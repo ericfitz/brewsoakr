@@ -5035,6 +5035,54 @@ mod tests {
             );
         }
 
+        /// An official cask (receipt names the soak tap) whose origin is a
+        /// third-party tap, at that tap's HEAD: brewsoak has no bare-name
+        /// token for it, so a named `reinstall` must hold it.
+        #[test]
+        fn true_repair_of_an_official_package_with_a_third_party_origin_is_held() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = packer_at_head_world(tap.path());
+            git.insert_blob("taphead", "Casks/fox.rb", cask_rb("fox", "1.17.0"));
+            git.insert_tree("taphead", &["Formula/packer.rb", "Casks/fox.rb"]);
+            brew.installed.push(InstalledPkg {
+                own_tap: Some(crate::origin::OwnTap::Soak),
+                ..cask_pkg_from(
+                    "fox",
+                    "hashicorp/tap",
+                    crate::brew::version_only_cask_receipt("fox", "1.17.0"),
+                )
+            });
+            let cfg = cfg24();
+            let inv = inv_from(&brew, &cfg);
+            let fox = inv.pkgs.iter().find(|p| p.name == "fox").unwrap();
+            assert_eq!(fox.origin, "hashicorp/tap");
+            let mut out = Vec::new();
+            let r = reinstall(
+                &crate::lock::RunLock::for_tests(),
+                &brew,
+                &git,
+                &snaps,
+                test_cache(),
+                tap.path(),
+                &inv,
+                &cfg,
+                &["fox".to_string()],
+                &[],
+                &mut out,
+            )
+            .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(r.refused, "{text}");
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            assert!(summary_has(&text, "held", "1"), "{text}");
+            assert!(!text.contains("reinstalling fox"), "{text}");
+            let held = text.find("Held:").expect(&text);
+            let note = text
+                .find("reinstall: fox: origin hashicorp/tap is not one brewsoak can reinstall from")
+                .expect(&text);
+            assert!(note > held, "{text}");
+        }
+
         #[test]
         fn true_repair_does_not_note_a_kind_flag_that_matches_the_package() {
             let tap = tempfile::tempdir().unwrap();
