@@ -1167,7 +1167,7 @@ mod tests {
         assert_eq!(lock_runs(&brew), vec![vec!["update".to_string()]]);
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.contains("no-soak: x does not load from nobody/tap by its bare name"),
+            text.contains("no-soak: x: tap nobody/tap is not tapped; brewsoak will not pass nobody/tap/x, which would make brew trust it; run `brew tap nobody/tap` first, or `brew install nobody/tap/x` to bypass brewsoak."),
             "{text}"
         );
     }

@@ -362,12 +362,13 @@ impl TapMethod {
         }
     }
 
-    /// The loader brew's `verb` uses for a bare name.
-    pub fn for_verb(verb: &str) -> Self {
-        if verb == "install" {
-            Self::Bottle
-        } else {
-            Self::Resolve
+    /// The loader brew's `verb` uses for a bare name; `None` for a verb that
+    /// takes no package names this way.
+    pub fn for_verb(verb: &str) -> Option<Self> {
+        match verb {
+            "install" => Some(Self::Bottle),
+            "upgrade" | "reinstall" => Some(Self::Resolve),
+            _ => None,
         }
     }
 }
@@ -422,8 +423,13 @@ fn parse_tap_row(fields: &[&str]) -> Result<String, String> {
         ["ERR", _, _, _, class, message @ ..] if !message.is_empty() => {
             let message = message.join(" ");
             let message = message.trim();
+            let class = class.trim();
+            // `taps::ambiguous_formula` recognizes brew's ambiguity error by
+            // its class name as well as its text, so the class is kept for it.
             Err(if message.is_empty() {
-                class.trim().to_string()
+                class.to_string()
+            } else if class == "TapFormulaAmbiguityError" && !message.contains(class) {
+                format!("{class}: {message}")
             } else {
                 message.to_string()
             })
@@ -5770,6 +5776,33 @@ esac
         );
         crate::test_util::write_executable(&script, body);
         (ProcessBrew::new(script), log)
+    }
+
+    #[test]
+    fn tap_method_for_verb_knows_only_the_verbs_that_take_names() {
+        assert_eq!(TapMethod::for_verb("install"), Some(TapMethod::Bottle));
+        assert_eq!(TapMethod::for_verb("upgrade"), Some(TapMethod::Resolve));
+        assert_eq!(TapMethod::for_verb("reinstall"), Some(TapMethod::Resolve));
+        for verb in ["", "uninstall", "Install", "update", "bogus"] {
+            assert_eq!(TapMethod::for_verb(verb), None, "{verb:?}");
+        }
+    }
+
+    #[test]
+    fn an_ambiguity_row_keeps_its_class_for_the_ambiguity_check() {
+        // The message alone does not name the ambiguity; the class does.
+        let out = "ERR\tformula\tresolve\tcats\tTapFormulaAmbiguityError\tplease qualify cats\n\
+                   ERR\tformula\tresolve\tdogs\tFormulaUnavailableError\tNo available formula with the name \"dogs\".\n";
+        let qs = [
+            tq(PkgKind::Formula, TapMethod::Resolve, "cats"),
+            tq(PkgKind::Formula, TapMethod::Resolve, "dogs"),
+        ];
+        let got = parse_tap_lines(out, &qs);
+        let cats = got[0].clone().unwrap_err();
+        assert!(crate::taps::ambiguous_formula(&cats), "{cats}");
+        let dogs = got[1].clone().unwrap_err();
+        assert_eq!(dogs, "No available formula with the name \"dogs\".");
+        assert!(!crate::taps::ambiguous_formula(&dogs));
     }
 
     #[test]

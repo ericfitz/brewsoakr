@@ -326,6 +326,17 @@ pub fn dropped_note(verb: &str, dropped: &[String], context: &str) -> Option<Str
     })
 }
 
+/// Say that `replaced` kind flags were dropped because brewsoak passes the
+/// package's own kind flag to `brew <verb>` instead.
+pub fn kind_flag_note(verb: &str, replaced: &[String], context: &str) -> Option<String> {
+    (!replaced.is_empty()).then(|| {
+        format!(
+            "brewsoak passes brew {verb} the package's own kind flag; {} dropped from {context}",
+            replaced.join(", ")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

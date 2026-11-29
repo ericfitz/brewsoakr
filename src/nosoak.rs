@@ -91,6 +91,9 @@ pub struct Target {
     pub kind: Option<PkgKind>,
     /// Installed from the soak tap: goes to brew under its official tap.
     pub official: bool,
+    /// The origin tap is tapped (core and cask always are). An untapped
+    /// third-party origin cannot load its bare name, so it is held.
+    pub tapped: bool,
 }
 
 /// `homebrew/core/<name>` (or `homebrew/cask/<name>` for a cask) when
@@ -238,6 +241,15 @@ pub struct BareItem<'a> {
     pub verb: &'a str,
 }
 
+/// The note for a third-party target whose origin tap is not tapped: brew
+/// cannot load its bare name, and the full token would make brew trust the tap.
+fn untapped_hold_text(t: &Target, verb: &str) -> String {
+    let (origin, name) = (&t.origin, &t.name);
+    format!(
+        "{name}: tap {origin} is not tapped; brewsoak will not pass {origin}/{name}, which would make brew trust it; run `brew tap {origin}` first, or `brew {verb} {origin}/{name}` to bypass brewsoak."
+    )
+}
+
 /// The first line of brew's error text.
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("").trim()
@@ -291,10 +303,17 @@ pub fn bare_decisions(
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let query = |item: &BareItem, kind: PkgKind| TapQuery {
+    let methods = items
+        .iter()
+        .map(|i| {
+            TapMethod::for_verb(i.verb)
+                .ok_or_else(|| Error::Usage(format!("no-soak: unknown brew verb {:?}", i.verb)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let query = |i: usize, kind: PkgKind| TapQuery {
         kind,
-        method: TapMethod::for_verb(item.verb),
-        name: item.name.to_string(),
+        method: methods[i],
+        name: items[i].name.to_string(),
     };
     let ask = |queries: &[TapQuery]| -> Result<Vec<Result<String, String>>, Error> {
         match brew.resolve_taps(queries) {
@@ -308,7 +327,8 @@ pub fn bare_decisions(
     };
     let first: Vec<TapQuery> = items
         .iter()
-        .map(|i| query(i, i.kind.unwrap_or(PkgKind::Formula)))
+        .enumerate()
+        .map(|(n, i)| query(n, i.kind.unwrap_or(PkgKind::Formula)))
         .collect();
     let mut answers: Vec<(PkgKind, Result<String, String>)> = first
         .iter()
@@ -321,10 +341,7 @@ pub fn bare_decisions(
         .filter(|&i| items[i].kind.is_none() && answers[i].1.is_err())
         .collect();
     if !retry.is_empty() {
-        let second: Vec<TapQuery> = retry
-            .iter()
-            .map(|&i| query(&items[i], PkgKind::Cask))
-            .collect();
+        let second: Vec<TapQuery> = retry.iter().map(|&i| query(i, PkgKind::Cask)).collect();
         for (&i, answer) in retry.iter().zip(ask(&second)?) {
             if answer.is_ok() {
                 answers[i] = (PkgKind::Cask, answer);
@@ -382,7 +399,7 @@ pub fn run_step_after(
     // kind flag, only where that is its origin; otherwise it is held.
     let third_party: Vec<&Target> = targets
         .iter()
-        .filter(|t| is_third_party(&t.origin, t.official))
+        .filter(|t| is_third_party(&t.origin, t.official) && t.tapped)
         .collect();
     let items: Vec<BareItem> = third_party
         .iter()
@@ -399,6 +416,14 @@ pub fn run_step_after(
     for t in targets {
         if !is_third_party(&t.origin, t.official) {
             kept.push(t.clone());
+            continue;
+        }
+        if !t.tapped {
+            result.held += 1;
+            result.notes.push(format!(
+                "no-soak: {}",
+                untapped_hold_text(t, run_verb_for(t, verb))
+            ));
             continue;
         }
         match decisions.next() {
@@ -441,6 +466,15 @@ pub fn run_step_after(
         }
     };
     let token_of = |t: &Target| target_token(t);
+    // What the output calls a target: brew is given the bare name of a
+    // cleared one, and AGENTS says to show bare names.
+    let shown = |t: &Target| {
+        if is_bare(t) {
+            t.name.clone()
+        } else {
+            token_of(t)
+        }
+    };
 
     let flags: Vec<String> = user_flags
         .iter()
@@ -509,6 +543,7 @@ pub fn run_step_after(
     ] {
         if !run_targets.is_empty()
             && let Some(note) = dropped_note(run_verb, &run_flags.dropped, "the no-soak run")
+            && !result.notes.contains(&note)
         {
             result.notes.push(note);
         }
@@ -592,7 +627,7 @@ pub fn run_step_after(
             writeln!(
                 section,
                 "reinstalling {} (moving staged keg to its tap)",
-                token_of(t)
+                shown(t)
             )?;
         }
         // The "reinstalling X (moving ...)" line above is this package's line.
@@ -672,7 +707,7 @@ pub fn run_step_after(
                     } else {
                         "brew failed"
                     };
-                    writeln!(section, "{}\n  {why}; see the full log", token_of(t))?;
+                    writeln!(section, "{}\n  {why}; see the full log", shown(t))?;
                 }
             }
         }
@@ -852,6 +887,7 @@ mod tests {
             switch_tap: false,
             kind: None,
             official: false,
+            tapped: true,
         }
     }
 
@@ -1011,6 +1047,7 @@ mod tests {
                 switch_tap: true,
                 kind: None,
                 official: false,
+                tapped: true,
             },
         ];
         let r = run_step(&brew, "upgrade", &[], &targets, &mut Vec::new()).unwrap();
@@ -1052,6 +1089,7 @@ mod tests {
             switch_tap: true,
             kind: None,
             official: false,
+            tapped: true,
         }];
         let r = run_step(&brew, "upgrade", &[], &targets, &mut Vec::new()).unwrap();
         assert_eq!(
@@ -1150,7 +1188,7 @@ mod tests {
         .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.contains("reinstalling hashicorp/tap/packer (moving staged keg to its tap)"),
+            text.contains("reinstalling packer (moving staged keg to its tap)"),
             "{text}"
         );
         assert!(!text.contains("no-soak: brew"), "{text}");
@@ -1222,7 +1260,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text,
-            "Updating Homebrew\nUpgrading no-soak packages (brew decides)\n  ericfitz/tap/sqdist\n    no result from brew; see the full log\n"
+            "Updating Homebrew\nUpgrading no-soak packages (brew decides)\n  sqdist\n    no result from brew; see the full log\n"
         );
     }
 
@@ -1237,7 +1275,7 @@ mod tests {
         assert_eq!((r.upgraded, r.current, r.no_result), (0, 0, 1));
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.contains("acme/tap/foo\n    brew failed; see the full log\n"),
+            text.contains("foo\n    brew failed; see the full log\n"),
             "{text}"
         );
         assert!(!text.contains("no result from brew"), "{text}");
@@ -1639,6 +1677,7 @@ Error: formula-b: boom\n"
         let targets = [
             Target {
                 official: true,
+                tapped: true,
                 ..typed("homebrew/core", "hello", PkgKind::Formula)
             },
             typed("homebrew/cask", "firefox", PkgKind::Cask),
@@ -1682,6 +1721,7 @@ Error: formula-b: boom\n"
         };
         let anchored = Target {
             official: true,
+            tapped: true,
             ..typed("homebrew/core", "hello", PkgKind::Formula)
         };
         let plain = typed("homebrew/core", "wget", PkgKind::Formula);
@@ -1724,6 +1764,7 @@ Error: formula-b: boom\n"
             switch_tap: true,
             kind: None,
             official: false,
+            tapped: true,
         }];
         run_step(&brew, "reinstall", &[], &targets, &mut Vec::new()).unwrap();
         assert_eq!(runs(&brew)[1], vec!["reinstall", "--formula", "vault"]);
@@ -1789,6 +1830,7 @@ Error: formula-b: boom\n"
             switch_tap: true,
             kind: None,
             official: false,
+            tapped: true,
         }]
     }
 
@@ -1960,11 +2002,13 @@ Error: formula-b: boom\n"
         let formula = Target {
             kind: Some(PkgKind::Formula),
             official: true,
+            tapped: true,
             ..t("homebrew/core", "hello")
         };
         let cask = Target {
             kind: Some(PkgKind::Cask),
             official: true,
+            tapped: true,
             ..t("homebrew/cask", "font-hack")
         };
         let core = Target {
@@ -1993,6 +2037,7 @@ Error: formula-b: boom\n"
         let anchored = Target {
             kind: Some(PkgKind::Formula),
             official: true,
+            tapped: true,
             ..t("homebrew/core", "hello")
         };
         let plain = t("homebrew/core", "wget");
@@ -2225,6 +2270,7 @@ Error: formula-b: boom\n"
                 t("homebrew/core", "wget"),
                 Target {
                     official: true,
+                    tapped: true,
                     ..typed("ericfitz/brewsoak", "hello", PkgKind::Formula)
                 },
             ],
@@ -2271,6 +2317,90 @@ Error: formula-b: boom\n"
             r.notes,
             vec![
                 "no-soak: cyclonedx-gomod does not load from acme/tap by its bare name (brew loads it from homebrew/core); brewsoak will not pass acme/tap/cyclonedx-gomod, which would make brew trust it; use `brew reinstall acme/tap/cyclonedx-gomod` to bypass brewsoak."
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_verb_is_a_usage_error_not_a_resolve_question() {
+        let brew = MockBrew::new();
+        let item = BareItem {
+            origin: "acme/tap",
+            name: "x",
+            kind: Some(PkgKind::Formula),
+            verb: "bogus",
+        };
+        match bare_decisions(&brew, &[item]) {
+            Err(Error::Usage(m)) => assert!(m.contains("bogus"), "{m}"),
+            other => panic!("expected a usage error: {other:?}"),
+        }
+        assert!(asked(&brew).is_empty());
+    }
+
+    #[test]
+    fn a_dropped_flag_is_noted_once_when_plain_and_bare_runs_both_drop_it() {
+        let brew = answering(&[(PkgKind::Formula, "terraform", "hashicorp/tap")]);
+        let r = step(
+            &brew,
+            "upgrade",
+            &["--bogus-flag"],
+            &[
+                t("homebrew/core", "wget"),
+                typed("hashicorp/tap", "terraform", PkgKind::Formula),
+            ],
+        );
+        let noted = r
+            .notes
+            .iter()
+            .filter(|n| n.contains("does not accept --bogus-flag"))
+            .count();
+        assert_eq!(noted, 1, "{:?}", r.notes);
+    }
+
+    #[test]
+    fn output_lines_show_the_bare_name_of_a_third_party_target() {
+        let brew = answering(&[
+            (PkgKind::Formula, "vault", "hashicorp/tap"),
+            (PkgKind::Formula, "silent", "acme/tap"),
+        ]);
+        let targets = [
+            Target {
+                switch_tap: true,
+                ..typed("hashicorp/tap", "vault", PkgKind::Formula)
+            },
+            typed("acme/tap", "silent", PkgKind::Formula),
+        ];
+        let mut out = Vec::new();
+        super::run_step(&brew, "upgrade", &[], &targets, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("reinstalling vault (moving staged keg to its tap)"),
+            "{text}"
+        );
+        assert!(text.contains("silent\n    no result"), "{text}");
+        assert!(!text.contains("hashicorp/tap/vault"), "{text}");
+        assert!(!text.contains("acme/tap/silent"), "{text}");
+    }
+
+    #[test]
+    fn a_target_whose_tap_is_not_tapped_is_held_with_the_tap_it_needs() {
+        let brew = MockBrew::new();
+        let r = step(
+            &brew,
+            "install",
+            &[],
+            &[Target {
+                tapped: false,
+                ..typed("nobody/tap", "x", PkgKind::Formula)
+            }],
+        );
+        assert!(asked(&brew).is_empty(), "no question for an untapped tap");
+        assert!(!brew_ran_a_target(&brew, "x"), "{:?}", runs(&brew));
+        assert_eq!((r.count, r.held, r.status), (0, 1, Some(1)));
+        assert_eq!(
+            r.notes,
+            vec![
+                "no-soak: x: tap nobody/tap is not tapped; brewsoak will not pass nobody/tap/x, which would make brew trust it; run `brew tap nobody/tap` first, or `brew install nobody/tap/x` to bypass brewsoak."
             ]
         );
     }
