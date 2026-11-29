@@ -349,8 +349,7 @@ The reasons:
 
 A third-party package whose name also exists in `homebrew/core` is held, because
 its bare name resolves to core. A third-party package from a tap brew does not
-trust is held with `brew does not trust tap <tap>; run brew trust <tap>, or add
-it to NO_SOAK`. The hold also prints an inline line,
+trust is held with `brew does not trust tap <tap>; run brew trust <tap>`. The hold also prints an inline line,
 `held <name>: brew does not trust tap <tap>` (for a dependency,
 `held <target>: dependency <dep>: brew does not trust tap <tap>`), and its note
 sits under `Held:`. When the untrusted package is a dependency that this run

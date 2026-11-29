@@ -1584,7 +1584,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     fn hold_untrusted(&mut self, name: &str, tap: &str) -> Result<(), Error> {
         writeln!(self.out, "held {name}: brew does not trust tap {tap}")?;
         self.defer_held(format!(
-            "{name}: brew does not trust tap {tap}; run brew trust {tap}, or add it to NO_SOAK"
+            "{name}: brew does not trust tap {tap}; run brew trust {tap}"
         ));
         self.counts.held += 1;
         self.refused = true;
@@ -1606,7 +1606,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             "held {target}: dependency {dep}: brew does not trust tap {tap}"
         )?;
         self.defer_held(format!(
-            "{target}: dependency {dep}: brew does not trust tap {tap}; run brew trust {tap}, or add it to NO_SOAK"
+            "{target}: dependency {dep}: brew does not trust tap {tap}; run brew trust {tap}"
         ));
         Ok(())
     }

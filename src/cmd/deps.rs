@@ -983,7 +983,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "packer: dependency widget: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap, or add it to NO_SOAK"
+                "packer: dependency widget: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap"
             ),
             "{text}"
         );
@@ -1226,7 +1226,7 @@ mod tests {
         assert!(r.refused);
         assert!(
             text.contains(
-                "terraform: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap, or add it to NO_SOAK"
+                "terraform: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap"
             ),
             "{text}"
         );
@@ -2031,7 +2031,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "terraform: dependency widget: brew does not trust tap acme/tools; run brew trust acme/tools, or add it to NO_SOAK"
+                "terraform: dependency widget: brew does not trust tap acme/tools; run brew trust acme/tools"
             ),
             "{text}"
         );
@@ -3595,7 +3595,7 @@ mod gate_tests {
         assert!(r.refused, "{text}");
         assert!(
             text.contains(
-                "alpha: dependency libx: brew does not trust tap acme/tools; run brew trust acme/tools, or add it to NO_SOAK"
+                "alpha: dependency libx: brew does not trust tap acme/tools; run brew trust acme/tools"
             ),
             "{text}"
         );

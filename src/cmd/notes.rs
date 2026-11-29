@@ -92,7 +92,7 @@ pub(super) fn unsoakable_note(name: &str, origin_tap: &str, tapped: bool) -> Str
         )
     } else {
         format!(
-            "{name}: tap {origin_tap} is not installed; run brew tap {origin_tap} first, or add it to NO_SOAK"
+            "{name}: tap {origin_tap} is not installed; run brew tap {origin_tap} first"
         )
     }
 }

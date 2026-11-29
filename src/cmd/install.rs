@@ -404,7 +404,7 @@ mod tests {
         assert!(
             text.find("Held:")
                 < text.find(
-                    "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap, or add it to NO_SOAK"
+                    "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap"
                 ),
             "the note sits under Held: {text}"
         );
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(r.brew_status, None, "a trust hold is not a brew failure");
         assert!(
             text.contains(
-                "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap, or add it to NO_SOAK"
+                "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap"
             ),
             "{text}"
         );
@@ -1137,9 +1137,9 @@ mod tests {
         .unwrap();
         assert!(r.refused);
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("tap nobody/tap is not installed; run brew tap nobody/tap first, or add it to NO_SOAK"), "{text}");
+        assert!(text.contains("tap nobody/tap is not installed; run brew tap nobody/tap first"), "{text}");
         assert!(lock_runs(&brew).is_empty());
-        // No-soak entry: brew handles it (brew auto-taps).
+        // No-soak entry: still held; brewsoak never hands brew a full token to auto-tap.
         let cfg = cfg_with("NO_SOAK = [\"nobody/tap\"]\n");
         let inv = inv_from(&brew, &cfg);
         let mut out = Vec::new();
