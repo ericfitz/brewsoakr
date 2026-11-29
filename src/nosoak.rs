@@ -381,6 +381,20 @@ pub fn run_step_after(
     if targets.is_empty() {
         return Ok(result);
     }
+    // A third-party target whose kind is not known (not installed) takes the
+    // kind the user typed (`--formula` or `--cask`), so brew is asked, and
+    // runs, only that kind instead of guessing a formula first.
+    let user_kind = crate::flags::kind_filter(user_flags)?;
+    let seeded: Vec<Target> = targets
+        .iter()
+        .map(|t| Target {
+            kind: t
+                .kind
+                .or(user_kind.filter(|_| is_third_party(&t.origin, t.official))),
+            ..t.clone()
+        })
+        .collect();
+    let targets: &[Target] = &seeded;
     result.count = targets.len();
     let tokens: Vec<String> = targets.iter().map(target_token).collect();
 
@@ -1640,7 +1654,7 @@ Error: formula-b: boom\n"
     fn no_soak_split_groups_drop_the_users_kind_flags() {
         let flags = vec![
             "--cask".to_string(),
-            "--formulae".to_string(),
+            "--casks".to_string(),
             "--verbose".to_string(),
         ];
         // upgrade: a formula group and a cask group, plus a tap switch of each kind.
@@ -1704,7 +1718,7 @@ Error: formula-b: boom\n"
         run_step(&brew, "upgrade", &flags, &targets, &mut Vec::new()).unwrap();
         assert_eq!(
             runs(&brew)[1],
-            vec!["upgrade", "--cask", "--formulae", "--verbose", "wget"]
+            vec!["upgrade", "--cask", "--casks", "--verbose", "wget"]
         );
     }
 
@@ -2213,7 +2227,7 @@ Error: formula-b: boom\n"
         let r = step(
             &brew,
             "upgrade",
-            &["--cask"],
+            &[],
             &[t("acme/tap", "tool"), t("acme/tap", "app")],
         );
         let got = runs(&brew);
@@ -2235,6 +2249,80 @@ Error: formula-b: boom\n"
             ],
             "a cask question only for the formula answer that was an Err"
         );
+    }
+
+    #[test]
+    fn a_users_cask_flag_gives_an_unknown_kind_and_only_the_cask_is_asked() {
+        let brew = answering(&[
+            (PkgKind::Formula, "tool", "acme/tap"),
+            (PkgKind::Cask, "tool", "acme/tap"),
+        ]);
+        let r = step(&brew, "install", &["--cask"], &[t("acme/tap", "tool")]);
+        assert_eq!(runs(&brew)[1], strs(&["install", "--cask", "tool"]));
+        assert_eq!((r.count, r.held), (1, 0));
+        assert_eq!(
+            asked(&brew),
+            vec![(PkgKind::Cask, TapMethod::Bottle, "tool".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_users_cask_flag_is_not_held_by_a_same_named_core_formula() {
+        let brew = answering(&[
+            (PkgKind::Formula, "tool", "homebrew/core"),
+            (PkgKind::Cask, "tool", "acme/tap"),
+        ]);
+        let r = step(&brew, "install", &["--cask"], &[t("acme/tap", "tool")]);
+        assert_eq!(runs(&brew)[1], strs(&["install", "--cask", "tool"]));
+        assert_eq!((r.count, r.held), (1, 0), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn a_users_formula_flag_gives_an_unknown_kind_and_only_the_formula_is_asked() {
+        let brew = answering(&[
+            (PkgKind::Formula, "tool", "acme/tap"),
+            (PkgKind::Cask, "tool", "acme/tap"),
+        ]);
+        let r = step(&brew, "install", &["--formula"], &[t("acme/tap", "tool")]);
+        assert_eq!(runs(&brew)[1], strs(&["install", "--formula", "tool"]));
+        assert_eq!((r.count, r.held), (1, 0));
+        assert_eq!(
+            asked(&brew),
+            vec![(PkgKind::Formula, TapMethod::Bottle, "tool".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_users_formula_flag_is_never_retried_as_a_cask() {
+        let brew = answering(&[(PkgKind::Cask, "tool", "acme/tap")]);
+        brew.answer_tap(
+            PkgKind::Formula,
+            "tool",
+            Err("No available formula with the name \"tool\".".into()),
+        );
+        let r = step(&brew, "upgrade", &["--formula"], &[t("acme/tap", "tool")]);
+        assert_eq!((r.count, r.held), (0, 1), "{:?}", r.notes);
+        assert!(!brew_ran_a_target(&brew, "tool"), "{:?}", runs(&brew));
+        assert_eq!(
+            asked(&brew),
+            vec![(PkgKind::Formula, TapMethod::Resolve, "tool".to_string())]
+        );
+    }
+
+    #[test]
+    fn both_kind_flags_for_a_no_soak_step_are_a_usage_error() {
+        let brew = MockBrew::new();
+        let flags = ["--formula".to_string(), "--cask".to_string()];
+        let e = super::run_step(
+            &brew,
+            "install",
+            &flags,
+            &[t("acme/tap", "tool")],
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::Usage(_)), "{e:?}");
+        assert!(runs(&brew).is_empty());
     }
 
     #[test]

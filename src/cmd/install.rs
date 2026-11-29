@@ -1137,7 +1137,10 @@ mod tests {
         .unwrap();
         assert!(r.refused);
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("tap nobody/tap is not installed; run brew tap nobody/tap first"), "{text}");
+        assert!(
+            text.contains("tap nobody/tap is not installed; run brew tap nobody/tap first"),
+            "{text}"
+        );
         assert!(lock_runs(&brew).is_empty());
         // No-soak entry: still held; brewsoak never hands brew a full token to auto-tap.
         let cfg = cfg_with("NO_SOAK = [\"nobody/tap\"]\n");
@@ -1471,6 +1474,67 @@ mod tests {
         assert_eq!(
             OriginRecords::load(cache.path()).get(PkgKind::Formula, "terraform"),
             None
+        );
+    }
+
+    /// `install --cask acme/tap/tool` for a package that is not installed,
+    /// from a no-soak tap whose `tool` exists as a formula and a cask: brew
+    /// must be asked for, and run with, the cask.
+    fn install_not_installed_no_soak(kind_flag: &str) -> (MockBrew, String) {
+        let brew = MockBrew {
+            taps: vec![tapped(
+                "acme/tap",
+                Some("https://github.com/acme/homebrew-tap"),
+            )],
+            ..MockBrew::new()
+        };
+        brew.answer_tap(PkgKind::Formula, "tool", Ok("acme/tap".into()));
+        brew.answer_tap(PkgKind::Cask, "tool", Ok("acme/tap".into()));
+        let cfg = cfg_with("NO_SOAK = [\"acme/tap\"]\n");
+        let inv = inv_from(&brew, &cfg);
+        let tap = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        install(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git_empty(),
+            &core_snaps(),
+            test_cache(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["acme/tap/tool".into()],
+            kind_flag == "--cask",
+            kind_flag == "--formula",
+            &[kind_flag.to_string()],
+            &mut out,
+        )
+        .unwrap();
+        (brew, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn install_cask_flag_for_a_not_installed_no_soak_tap_package_runs_the_cask() {
+        let (brew, text) = install_not_installed_no_soak("--cask");
+        let runs = lock_runs(&brew);
+        assert!(
+            runs.contains(&vec!["install".to_string(), "--cask".into(), "tool".into()]),
+            "{text}\n{runs:?}"
+        );
+        assert!(!run_has_token(&runs, "acme/tap/tool"), "{runs:?}");
+    }
+
+    #[test]
+    fn install_formula_flag_for_a_not_installed_no_soak_tap_package_runs_the_formula() {
+        let (brew, text) = install_not_installed_no_soak("--formula");
+        let runs = lock_runs(&brew);
+        assert!(
+            runs.contains(&vec![
+                "install".to_string(),
+                "--formula".into(),
+                "tool".into()
+            ]),
+            "{text}\n{runs:?}"
         );
     }
 

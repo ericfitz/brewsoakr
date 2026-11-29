@@ -91,9 +91,7 @@ pub(super) fn unsoakable_note(name: &str, origin_tap: &str, tapped: bool) -> Str
             "{name}: tap {origin_tap} has no HTTPS remote; not soakable. Use brew, or add it to NO_SOAK"
         )
     } else {
-        format!(
-            "{name}: tap {origin_tap} is not installed; run brew tap {origin_tap} first"
-        )
+        format!("{name}: tap {origin_tap} is not installed; run brew tap {origin_tap} first")
     }
 }
 
