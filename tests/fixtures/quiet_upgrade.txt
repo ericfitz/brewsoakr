@@ -98,12 +98,12 @@ node:
   Temporal support is disabled as it doesn't work with shared ICU library.
 
   The following node executables are shadowed by other commands earlier in your PATH:
-    node (shadowed by /Users/efitz/.nvm/versions/node/v22.23.1/bin/node)
-    npm (shadowed by /Users/efitz/.nvm/versions/node/v22.23.1/bin/npm)
-    npx (shadowed by /Users/efitz/.nvm/versions/node/v22.23.1/bin/npx)
+    node (shadowed by /Users/user/.nvm/versions/node/v22.23.1/bin/node)
+    npm (shadowed by /Users/user/.nvm/versions/node/v22.23.1/bin/npm)
+    npx (shadowed by /Users/user/.nvm/versions/node/v22.23.1/bin/npx)
   Running these by name will not invoke the version provided by Homebrew.
 nss:
   The following nss executables are shadowed by other commands earlier in your PATH:
-    derdump (shadowed by /Users/efitz/Scripts/derdump)
+    mytool (shadowed by /Users/user/Scripts/mytool)
   Running these by name will not invoke the version provided by Homebrew.
 installed 989.3MB, freed 1.2GB

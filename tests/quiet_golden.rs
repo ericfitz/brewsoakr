@@ -10,7 +10,7 @@ use brewsoak::quiet::{Filter, RunContext, RunMode, human_size};
 use std::path::Path;
 
 fn is_brewsoak_line(line: &str) -> bool {
-    line.contains("efitz@macmini %")
+    line.contains("user@host %")
         || line.starts_with("fetching Homebrew/")
         || line.starts_with("warning: ")
         || line.starts_with("updating soak snapshots")

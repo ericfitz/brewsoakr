@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn staged_keg_origin_comes_from_its_receipt_path_ahead_of_origins_toml() {
-        let cache = Path::new("/Users/efitz/Library/Caches/brewsoak");
+        let cache = Path::new("/Users/user/Library/Caches/brewsoak");
         let mut origins = OriginRecords::default();
         // A stale record must lose to the path.
         origins.set(PkgKind::Formula, "terraform", "stale/tap");
@@ -505,20 +505,20 @@ mod tests {
             vec![
                 staged(
                     "cats",
-                    "/Users/efitz/Library/Caches/brewsoak/staging/taps/endava/tap/Formula/cats.rb",
+                    "/Users/user/Library/Caches/brewsoak/staging/taps/endava/tap/Formula/cats.rb",
                 ),
                 staged(
                     "terraform",
-                    "/Users/efitz/Library/Caches/brewsoak/staging/taps/HashiCorp/tap/terraform.rb",
+                    "/Users/user/Library/Caches/brewsoak/staging/taps/HashiCorp/tap/terraform.rb",
                 ),
                 // Same name as a core formula; sharded Formula/ directory.
                 staged(
                     "cyclonedx-gomod",
-                    "/Users/efitz/Library/Caches/brewsoak/staging/taps/cyclonedx/cyclonedx/Formula/c/cyclonedx-gomod.rb",
+                    "/Users/user/Library/Caches/brewsoak/staging/taps/cyclonedx/cyclonedx/Formula/c/cyclonedx-gomod.rb",
                 ),
                 staged(
                     "poppler",
-                    "/Users/efitz/Library/Caches/brewsoak/staging/Formula/poppler.rb",
+                    "/Users/user/Library/Caches/brewsoak/staging/Formula/poppler.rb",
                 ),
                 staged(
                     "elsewhere",
@@ -526,7 +526,7 @@ mod tests {
                 ),
                 staged(
                     "dotdot",
-                    "/Users/efitz/Library/Caches/brewsoak/staging/taps/../taps/a/b/x.rb",
+                    "/Users/user/Library/Caches/brewsoak/staging/taps/../taps/a/b/x.rb",
                 ),
             ],
             &taps(),
