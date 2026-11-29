@@ -132,6 +132,15 @@ pub fn file_version(kind: PkgKind, rb: &[u8]) -> Option<String> {
     Some(crate::report::identity_version(&id))
 }
 
+/// A `file_version` as brew spells it: a cask's `:latest` is `latest`.
+pub fn brew_version(kind: PkgKind, version: &str) -> &str {
+    if kind == PkgKind::Cask && version == ":latest" {
+        "latest"
+    } else {
+        version
+    }
+}
+
 /// `name` is installed from the soak tap at the version of `file`.
 /// First check: the receipt at `version` (else `file_version(kind, file)`)
 /// names the soak tap; a cask's `:latest` is asked as `latest`. Second check,
@@ -149,14 +158,8 @@ pub fn from_tap_at(
         |tap: Option<String>| tap.is_some_and(|t| crate::origin::own_tap(&t) == Some(OwnTap::Soak));
     let parsed = file.and_then(|f| file_version(kind, f));
     let asked = version.map(str::to_string).or_else(|| parsed.clone());
-    let exact = asked.is_some_and(|v| {
-        let v = if kind == PkgKind::Cask && v == ":latest" {
-            "latest"
-        } else {
-            v.as_str()
-        };
-        names_soak(brew.receipt_tap(kind, name, v))
-    });
+    let exact =
+        asked.is_some_and(|v| names_soak(brew.receipt_tap(kind, name, brew_version(kind, &v))));
     if exact || kind != PkgKind::Formula {
         return exact;
     }

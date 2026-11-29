@@ -398,6 +398,7 @@ impl<B: Brew, G: GitStore> CutoffDepWalk<'_, '_, B, G> {
                 .as_deref()
                 .and_then(|b| soaktap::file_version(kind, b))
                 .as_deref()
+                .map(|v| soaktap::brew_version(kind, v))
                 == Some(answer.version.as_str())
             {
                 GateWhy::ChangedSinceCutoff {
@@ -3396,6 +3397,70 @@ mod gate_tests {
         // Once the gate passes, the dependency list is asked by the bare token.
         let (_, _, brew) = ask(true);
         assert_eq!(brew.tokens.lock().expect("tokens").as_slice(), ["app"]);
+    }
+
+    #[test]
+    fn changed_latest_cask_says_the_change_must_soak_for_either_spelling() {
+        for spelling in [":latest", "\"latest\""] {
+            let latest_rb = |url: &str| {
+                format!("cask \"app\"\n  version {spelling}\n  sha256 :no_check\n  url \"{url}\"\n")
+            };
+            let git = InMemoryGit::new();
+            git.insert_blob(
+                "tapcut",
+                "Casks/app.rb",
+                latest_rb("https://example.com/a.zip"),
+            );
+            git.insert_blob(
+                "taphead",
+                "Casks/app.rb",
+                latest_rb("https://example.com/b.zip"),
+            );
+            git.insert_tree("tapcut", &["Casks/app.rb"]);
+            git.insert_tree("taphead", &["Casks/app.rb"]);
+            let mut by_name = BTreeMap::new();
+            by_name.insert("app".to_string(), Ok(answer(ACME, "latest", false, false)));
+            let brew = RecordBrew {
+                inner: MockBrew {
+                    by_name,
+                    ..acme_brew()
+                },
+                tokens: Mutex::new(Vec::new()),
+                fail_by_name: None,
+            };
+            let cfg = cfg24();
+            let inv = inv_from(&brew.inner, &cfg);
+            let tap = tempfile::tempdir().expect("tap");
+            let mut out = Vec::new();
+            let r = install(
+                &crate::lock::RunLock::for_tests(),
+                &brew,
+                &git,
+                &acme_snaps(),
+                test_cache(),
+                tap.path(),
+                &inv,
+                &cfg,
+                &["acme/tools/app".to_string()],
+                true,
+                false,
+                &[],
+                &mut out,
+            )
+            .expect("install");
+            let text = String::from_utf8(out).expect("utf8");
+            assert!(r.refused, "{spelling}: {text}");
+            assert!(
+                text.contains(
+                    "held app: brew's latest cask changed since the soaked cutoff; it installs once the change soaks"
+                ),
+                "{spelling}: {text}"
+            );
+            assert!(
+                !text.contains("not the soaked cutoff"),
+                "{spelling}: {text}"
+            );
+        }
     }
 
     #[test]
