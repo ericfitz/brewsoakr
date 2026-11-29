@@ -1728,7 +1728,11 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             }
         }
         for note in step.notes {
-            self.defer(note);
+            if step.held_notes.contains(&note) {
+                self.defer_held(note);
+            } else {
+                self.defer(note);
+            }
         }
         if step.soak_tap_refused {
             let note = self.soak_refusal().note();

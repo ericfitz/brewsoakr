@@ -139,6 +139,18 @@ pub struct StepResult {
     /// Third-party targets not handed to brew: it does not load them by their
     /// bare name from their tap (each has a note), so the run exits 1.
     pub held: usize,
+    /// The notes of `notes` that explain a hold; the caller prints them
+    /// under `Held:`.
+    pub held_notes: Vec<String>,
+}
+
+impl StepResult {
+    /// One target not handed to brew: counted, and its note kept apart.
+    fn hold(&mut self, note: String) {
+        self.held += 1;
+        self.notes.push(note.clone());
+        self.held_notes.push(note);
+    }
 }
 
 /// The targets as `(kind flag, group)` runs: one unflagged group, or when
@@ -433,8 +445,7 @@ pub fn run_step_after(
             continue;
         }
         if !t.tapped {
-            result.held += 1;
-            result.notes.push(format!(
+            result.hold(format!(
                 "no-soak: {}",
                 untapped_hold_text(t, run_verb_for(t, verb))
             ));
@@ -449,12 +460,10 @@ pub fn run_step_after(
                 });
             }
             Some(Err(text)) => {
-                result.held += 1;
-                result.notes.push(format!("no-soak: {text}"));
+                result.hold(format!("no-soak: {text}"));
             }
             None => {
-                result.held += 1;
-                result.notes.push(format!(
+                result.hold(format!(
                     "no-soak: {}: brew gave no answer for its bare name; held.",
                     t.name
                 ));

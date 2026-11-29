@@ -1539,6 +1539,46 @@ mod tests {
     }
 
     #[test]
+    fn a_held_no_soak_package_note_sits_under_held() {
+        let brew = MockBrew {
+            taps: vec![tapped(
+                "acme/tap",
+                Some("https://github.com/acme/homebrew-tap"),
+            )],
+            ..MockBrew::new()
+        };
+        // brew loads `tool` from core, not from the package's tap.
+        brew.answer_tap(PkgKind::Formula, "tool", Ok("homebrew/core".into()));
+        let cfg = cfg_with("NO_SOAK = [\"acme/tap\"]\n");
+        let inv = inv_from(&brew, &cfg);
+        let tap = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let r = install(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git_empty(),
+            &core_snaps(),
+            test_cache(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["acme/tap/tool".into()],
+            false,
+            false,
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(r.brew_status, Some(1));
+        let text = String::from_utf8(out).unwrap();
+        let held = text.find("Held:").expect(&text);
+        let note = text
+            .find("no-soak: tool does not load from acme/tap by its bare name")
+            .expect(&text);
+        assert!(note > held, "the note belongs under Held:\n{text}");
+    }
+
+    #[test]
     fn explicit_no_soak_tap_token_over_a_core_keg_is_also_refused() {
         let brew = MockBrew {
             installed: vec![formula_pkg_from(
