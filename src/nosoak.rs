@@ -182,6 +182,15 @@ pub fn brew_token(origin_tap: &str, name: &str) -> String {
     }
 }
 
+/// The token a true repair gives `brew reinstall` for a package that is not
+/// third-party: its bare name, and only for a package whose origin is core or
+/// cask. Any other state (an official package with another tap as its origin,
+/// a non-official package from brewsoak's own tap) is unrecognized, so it has
+/// no token and the caller holds it; a full `user/repo/name` never reaches brew.
+pub fn repair_token(origin_tap: &str, name: &str) -> Option<String> {
+    origin::is_core_or_cask(origin_tap).then(|| name.to_string())
+}
+
 /// Runs `brew update` under the `Updating Homebrew` header.
 /// `None` when it succeeded, else brew's exit code.
 pub fn brew_update(brew: &impl Brew, out: &mut impl Write) -> Result<Option<i32>, Error> {
@@ -2332,6 +2341,22 @@ Error: formula-b: boom\n"
         .unwrap_err();
         assert!(matches!(e, Error::Usage(_)), "{e:?}");
         assert!(runs(&brew).is_empty());
+    }
+
+    #[test]
+    fn a_repair_token_is_a_bare_name_for_core_and_cask_origins_only() {
+        assert_eq!(
+            repair_token("homebrew/core", "wget").as_deref(),
+            Some("wget")
+        );
+        assert_eq!(
+            repair_token("homebrew/cask", "firefox").as_deref(),
+            Some("firefox")
+        );
+        // An official package with a third-party origin record, and a
+        // non-official package whose origin is brewsoak's own tap.
+        assert_eq!(repair_token("acme/tap", "tool"), None);
+        assert_eq!(repair_token(origin::SOAK_TAP, "tool"), None);
     }
 
     #[test]

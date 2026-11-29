@@ -219,6 +219,24 @@ pub fn reinstall(
                     }
                 }
             }
+            // Only a core or cask origin has a bare name brew loads as the
+            // package; any other state is held, never given a
+            // `user/repo/name` token.
+            let plain_token = nosoak::repair_token(&r.origin, &r.name);
+            if bare_kind.is_none() && plain_token.is_none() {
+                writeln!(
+                    session.out,
+                    "held {}: origin {} is not one brewsoak can reinstall from",
+                    r.name, r.origin
+                )?;
+                session.defer_held(format!(
+                    "reinstall: {}: origin {} is not one brewsoak can reinstall from; use brew to reinstall it",
+                    r.name, r.origin
+                ));
+                session.counts.held += 1;
+                session.refused = true;
+                continue;
+            }
             writeln!(session.out, "reinstalling {}", r.name)?;
             session.note_dropped_flags("reinstall", user_flags, "repair reinstalls");
             let args = match bare_kind {
@@ -241,7 +259,7 @@ pub fn reinstall(
                 None => {
                     let mut args = vec!["reinstall".to_string()];
                     args.extend(crate::flags::filter_for_verb("reinstall", user_flags).kept);
-                    args.push(nosoak::brew_token(&r.origin, &r.name));
+                    args.extend(plain_token);
                     args
                 }
             };
