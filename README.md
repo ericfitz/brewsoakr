@@ -189,8 +189,10 @@ package (`reinstall` of a package at HEAD), are handed to brew by bare name with
 its kind flag, never as `<tap>/<name>`, which would make brew trust the tap.
 brewsoak first asks brew which tap that bare name loads from; a package whose
 bare name does not load from its own tap (brew loads it from another tap, the
-name is ambiguous, the tap is untrusted, or the tap is not tapped) is held, the
-run exits 1, and the note names the `brew` command that bypasses brewsoak.
+name is ambiguous, or the tap is untrusted, or, for a no-soak package, the tap
+is not tapped) is held, the run exits 1, and the note names the `brew` command
+that bypasses brewsoak. A package whose tap is not tapped never reaches the
+repair: brewsoak holds it as unsoakable and says to run `brew tap` first.
 
 When `brewsoak install` has to run `brew upgrade` for part of the no-soak group
 (a formula installed from the soak tap, which brew refuses to `install`), the

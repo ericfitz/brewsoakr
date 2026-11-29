@@ -223,7 +223,12 @@ pub fn reinstall(
             session.note_dropped_flags("reinstall", user_flags, "repair reinstalls");
             let args = match bare_kind {
                 Some(kind) => {
-                    session.note_replaced_kind_flags("reinstall", user_flags, "repair reinstalls");
+                    session.note_replaced_kind_flags(
+                        "reinstall",
+                        user_flags,
+                        kind,
+                        "repair reinstalls",
+                    );
                     tap::brew_reinstall_args(
                         &PkgRef {
                             name: r.name.clone(),
@@ -532,10 +537,18 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
 
     /// Say once which of the user's kind flags brewsoak replaced with the
     /// package's own (`--formula` or `--cask`), which brew would reject twice.
-    fn note_replaced_kind_flags(&mut self, verb: &str, flags: &[String], context: &str) {
+    fn note_replaced_kind_flags(
+        &mut self,
+        verb: &str,
+        flags: &[String],
+        kind: PkgKind,
+        context: &str,
+    ) {
+        // A flag that names the package's own kind is not replaced by
+        // anything different, so it needs no note.
         let replaced: Vec<String> = flags
             .iter()
-            .filter(|f| tap::is_kind_flag(f))
+            .filter(|f| tap::kind_of_flag(f).is_some_and(|k| k != kind))
             .cloned()
             .collect();
         if let Some(note) = crate::flags::kind_flag_note(verb, &replaced, context) {
@@ -5001,6 +5014,20 @@ mod tests {
         }
 
         #[test]
+        fn true_repair_does_not_note_a_kind_flag_that_matches_the_package() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("hashicorp/tap".into()));
+            let (_, text) = repair_packer(&brew, &git, &snaps, tap.path(), &["--formula"]);
+            assert_eq!(
+                reinstall_commands(&brew),
+                [strs(&["reinstall", "--formula", "packer"])],
+                "{text}"
+            );
+            assert!(!text.contains("dropped from repair reinstalls"), "{text}");
+        }
+
+        #[test]
         fn true_repair_is_held_when_brew_loads_the_bare_name_from_another_tap() {
             let tap = tempfile::tempdir().unwrap();
             let (brew, git, snaps) = packer_at_head_world(tap.path());
@@ -5042,6 +5069,30 @@ mod tests {
                 assert!(summary_has(&text, "held", "1"), "{text}");
                 assert!(text.contains(note), "{text}");
             }
+        }
+
+        #[test]
+        fn true_repair_of_a_package_whose_tap_is_not_tapped_is_held_as_unsoakable() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.taps
+                .retain(|t| !t.name.eq_ignore_ascii_case("hashicorp/tap"));
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("hashicorp/tap".into()));
+            let (r, text) = repair_packer(&brew, &git, &snaps, tap.path(), &[]);
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            no_command_names(&brew, "packer");
+            // An untapped tap makes the package unsoakable, so it is held
+            // before the repair path, and brew is never asked about it.
+            assert!(brew.tap_queries.lock().unwrap().is_empty(), "{text}");
+            assert!(r.refused, "{text}");
+            assert!(summary_has(&text, "held", "1"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
+            assert!(
+                text.contains(
+                    "packer: tap hashicorp/tap is not installed; run brew tap hashicorp/tap first"
+                ),
+                "{text}"
+            );
         }
 
         #[test]

@@ -582,7 +582,7 @@ pub fn run_step_after(
             "no-soak: skipped moving staged kegs to their tap for a dry run: {}",
             all_switch
                 .iter()
-                .map(|t| token_of(t))
+                .map(|t| shown(t))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -690,7 +690,7 @@ pub fn run_step_after(
             writeln!(
                 section,
                 "would reinstall {} (moving staged keg to its tap)",
-                token_of(t)
+                shown(t)
             )?;
             result.upgraded += 1;
         }
@@ -1158,7 +1158,8 @@ mod tests {
             assert_eq!(r.status, None, "{flag}");
             assert!(
                 r.notes.iter().any(|n| n.contains("dry run")
-                    && n.contains("hashicorp/tap/packer")
+                    && n.ends_with(": packer")
+                    && !n.contains("hashicorp/tap/packer")
                     && !n.contains("did not replace")),
                 "{flag}: {:?}",
                 r.notes
@@ -1412,7 +1413,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(
             text.contains(
-                "Would upgrade no-soak packages (brew decides)\n  would reinstall hashicorp/tap/packer (moving staged keg to its tap)\n"
+                "Would upgrade no-soak packages (brew decides)\n  would reinstall packer (moving staged keg to its tap)\n"
             ),
             "{text}"
         );
