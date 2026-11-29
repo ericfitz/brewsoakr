@@ -173,10 +173,16 @@ pub fn evaluate_line(
             inst.unwrap_or("?"),
             cut.unwrap_or("?")
         ),
-        DesiredAction::LeaveSourceChanged => format!(
-            "up to date; installed {} has the cutoff's version and a changed source, which brew leaves alone; {did}",
-            inst.unwrap_or("?")
-        ),
+        DesiredAction::LeaveSourceChanged => match soaking_head {
+            Some(label) => format!(
+                "up to date; installed {} has the cutoff's version and a changed source, which brew leaves alone; HEAD {label} still soaking; {did}",
+                inst.unwrap_or("?")
+            ),
+            None => format!(
+                "up to date; installed {} has the cutoff's version and a changed source, which brew leaves alone; {did}",
+                inst.unwrap_or("?")
+            ),
+        },
         DesiredAction::HoldUnordered => format!(
             "held; could not compare installed {} with cutoff {}; {did}",
             inst.unwrap_or("?"),
@@ -347,7 +353,9 @@ impl Counts {
     pub fn note(&mut self, action: DesiredAction, soaking: bool) {
         match action {
             DesiredAction::InstallCutoff => self.upgraded += 1,
-            DesiredAction::NoOpAlreadySoaked if soaking => self.soaking += 1,
+            DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged if soaking => {
+                self.soaking += 1
+            }
             DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged => {
                 self.soaked += 1
             }
@@ -536,6 +544,38 @@ mod tests {
         assert_eq!(
             line,
             "cats: up to date (soaked); installed 14.0.0 matches cutoff; HEAD 15.0.0 still soaking; left unchanged"
+        );
+    }
+
+    #[test]
+    fn evaluate_line_names_the_soaking_head_of_a_same_version_change() {
+        let (a, b) = (formula_sha("2.50", 0, "a"), formula_sha("2.50", 0, "b"));
+        let head = formula_id("2.51", 0);
+        let line = evaluate_line(
+            "liblinear",
+            DesiredAction::LeaveSourceChanged,
+            Some(&a),
+            Some(&b),
+            Some(&head),
+            true,
+            "left unchanged",
+        );
+        assert_eq!(
+            line,
+            "liblinear: up to date; installed 2.50 has the cutoff's version and a changed source, which brew leaves alone; HEAD 2.51 still soaking; left unchanged"
+        );
+    }
+
+    #[test]
+    fn counts_note_a_soaking_same_version_change_as_soaking() {
+        let mut counts = Counts::default();
+        counts.note(DesiredAction::LeaveSourceChanged, true);
+        assert_eq!(
+            counts,
+            Counts {
+                soaking: 1,
+                ..Counts::default()
+            }
         );
     }
 

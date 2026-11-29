@@ -357,6 +357,12 @@ mod tests {
     fn info_shows_a_same_version_change_as_up_to_date() {
         let (mut brew, git) = local_tap_world();
         brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+        // HEAD equals the cutoff, so nothing is soaking.
+        git.insert_blob(
+            "headsha",
+            "Formula/a/alpha.rb",
+            formula_rb("alpha", "1.1.0", "midsha"),
+        );
         let cfg = cfg24();
         let inv = inv_from(&brew, &cfg);
         let snaps = core_snaps();

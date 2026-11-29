@@ -100,6 +100,9 @@ pub(super) fn write_update_summary(
                 DesiredAction::LeaveAheadOfSoak => "ahead of soak",
                 DesiredAction::LeaveNewerThanCutoff => "newer than cutoff",
                 DesiredAction::HoldUnordered => "versions not comparable",
+                DesiredAction::LeaveSourceChanged if *newer_soaking => {
+                    "source changed at the same version; newer still soaking"
+                }
                 DesiredAction::LeaveSourceChanged => "source changed at the same version",
                 DesiredAction::LeaveAutoUpdates => "updates itself",
                 DesiredAction::RefuseDeprecated => "deprecated at HEAD",
@@ -128,13 +131,18 @@ pub(super) fn write_update_summary(
                         was,
                         Some((DesiredAction::RefuseTooNew, _))
                             | Some((DesiredAction::NoOpAlreadySoaked, true))
+                            | Some((DesiredAction::LeaveSourceChanged, true))
                     )
                 {
                     eligible.push(name.clone());
                 }
             }
             DesiredAction::RefuseTooNew => soaking.push(name.clone()),
-            DesiredAction::NoOpAlreadySoaked if *newer_soaking => soaking.push(name.clone()),
+            DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged
+                if *newer_soaking =>
+            {
+                soaking.push(name.clone())
+            }
             DesiredAction::RefuseYanked => gone.push(name.clone()),
             DesiredAction::NoOpAlreadySoaked
             | DesiredAction::LeaveAheadOfSoak
@@ -300,6 +308,12 @@ mod tests {
     fn update_summary_leaves_a_same_version_change_out_of_every_section() {
         let (mut brew, git) = crate::cmd::test_support::local_tap_world();
         brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+        // HEAD equals the cutoff, so nothing is soaking.
+        git.insert_blob(
+            "headsha",
+            "Formula/a/alpha.rb",
+            formula_rb("alpha", "1.1.0", "midsha"),
+        );
         let inv = inv_from(&brew, &cfg24());
         let cache = tempfile::tempdir().unwrap();
         let classified =
@@ -411,6 +425,95 @@ mod tests {
                 "was soaking {was_soaking}: {text}"
             );
         }
+    }
+
+    /// `wget` installed at the cutoff's version 1.1.0 with another source,
+    /// while HEAD has moved on to 1.2.0.
+    fn soaking_same_version_world() -> (MockBrew, InMemoryGit) {
+        let git = InMemoryGit::new();
+        git.insert_blob(
+            "cutoffsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.1.0", "midsha"),
+        );
+        git.insert_blob(
+            "headsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.2.0", "newsha"),
+        );
+        let brew = MockBrew {
+            installed: vec![formula_pkg("wget", formula_rb("wget", "1.1.0", "oldsha"))],
+            ..MockBrew::new()
+        };
+        (brew, git)
+    }
+
+    #[test]
+    fn update_summary_lists_a_soaking_same_version_change_under_still_soaking() {
+        let (brew, git) = soaking_same_version_world();
+        let inv = inv_from(&brew, &cfg24());
+        let cache = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        write_update_summary(
+            &brew,
+            &git,
+            cache.path(),
+            &core_snaps(),
+            &inv,
+            &[],
+            true,
+            &mut out,
+        )
+        .expect("summary");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("==> Still soaking\nwget\n"), "{text}");
+        assert!(
+            text.lines().any(|l| l.starts_with("wget:")
+                && l.ends_with("source changed at the same version; newer still soaking")),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("wget:") && l.contains("HEAD 1.2.0 still soaking")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn update_summary_says_a_soaking_same_version_change_became_eligible() {
+        // The cutoff moved past the installed 1.1.0 since the before snapshot.
+        let wget_new = formula_rb("wget", "1.2.0", "newsha");
+        let git = InMemoryGit::new();
+        git.insert_blob("cutoffsha", "Formula/w/wget.rb", wget_new.clone());
+        git.insert_blob("headsha", "Formula/w/wget.rb", wget_new);
+        let brew = MockBrew {
+            installed: vec![formula_pkg("wget", formula_rb("wget", "1.1.0", "oldsha"))],
+            ..MockBrew::new()
+        };
+        let inv = inv_from(&brew, &cfg24());
+        let cache = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let before = vec![(
+            "wget".to_string(),
+            DesiredAction::LeaveSourceChanged,
+            None,
+            None,
+            None,
+            true,
+        )];
+        write_update_summary(
+            &brew,
+            &git,
+            cache.path(),
+            &core_snaps(),
+            &inv,
+            &before,
+            false,
+            &mut out,
+        )
+        .expect("summary");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("==> Became eligible\nwget\n"), "{text}");
     }
 
     #[test]

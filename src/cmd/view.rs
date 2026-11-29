@@ -92,7 +92,7 @@ pub(super) struct ResolvedView {
     /// HEAD: the cutoff is what brewsoak would install, and a cask whose
     /// cutoff moved from `:latest` to a number soaks like any other.
     pub(super) latest: bool,
-    /// At the cutoff, with a newer HEAD artifact still inside the soak window
+    /// HEAD has a different artifact than the cutoff and is eligible
     /// (`eligibility::newer_soaking`). Read it through `newer_soaking()`.
     pub(super) soaking: bool,
     /// brew's reason (first line) when it could not order installed against
@@ -101,10 +101,15 @@ pub(super) struct ResolvedView {
 }
 
 impl ResolvedView {
-    /// Still at the cutoff with a newer artifact soaking, after any later
+    /// Left in place at the cutoff (or at its version with a changed
+    /// source) with a newer artifact soaking, after any later
     /// re-classification of the action.
     pub(super) fn newer_soaking(&self) -> bool {
-        self.soaking && self.action == DesiredAction::NoOpAlreadySoaked
+        self.soaking
+            && matches!(
+                self.action,
+                DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged
+            )
     }
 
     /// What is soaking, when `newer_soaking()`.
@@ -355,7 +360,7 @@ pub(super) fn resolve_view_unordered(
     let auto_updates =
         kind == PkgKind::Cask && head_rb.is_some_and(|rb| identity::cask_auto_updates(rb, host));
     let latest = cutoff.as_ref().is_some_and(PkgIdentity::is_latest_cask);
-    let soaking = eligibility::newer_soaking(status, action, cutoff.as_ref(), head.as_ref());
+    let soaking = eligibility::newer_soaking(status, cutoff.as_ref(), head.as_ref());
     Ok(Some(ResolvedView {
         installed,
         cutoff,

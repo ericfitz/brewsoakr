@@ -190,7 +190,12 @@ pub fn outdated(
             DesiredAction::LeaveSourceChanged => {
                 let (installed_ver, _) = view_versions(&view);
                 source_changed.push(format!("{} {installed_ver}", pkg.name));
-                soaked += 1;
+                match view.soaking_label() {
+                    Some(label) => {
+                        soaking.push(format!("{} ({installed_ver}) -> {label}", pkg.name));
+                    }
+                    None => soaked += 1,
+                }
             }
             DesiredAction::LeaveAheadOfSoak => ahead.push(pkg.name.clone()),
             DesiredAction::LeaveNewerThanCutoff => {
@@ -413,6 +418,54 @@ mod tests {
     }
 
     #[test]
+    fn outdated_lists_a_soaking_same_version_change_under_both_sections() {
+        let wget_mid = formula_rb("wget", "1.1.0", "midsha");
+        let git = InMemoryGit::new();
+        git.insert_blob("cutoffsha", "Formula/w/wget.rb", wget_mid);
+        git.insert_blob(
+            "headsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.2.0", "newsha"),
+        );
+        let brew = MockBrew {
+            installed: vec![formula_pkg("wget", formula_rb("wget", "1.1.0", "oldsha"))],
+            ..MockBrew::new()
+        };
+        let cfg = cfg24();
+        let inv = inv_from(&brew, &cfg);
+        let mut out = Vec::new();
+        outdated(
+            &brew,
+            &git,
+            &core_snaps(),
+            test_cache(),
+            &inv,
+            &cfg,
+            &[],
+            &mut out,
+        )
+        .expect("outdated");
+        let text = String::from_utf8(out).expect("utf8");
+        assert_eq!(
+            section_lines(
+                &text,
+                "==> Soaking (installed is the newest soaked version)"
+            ),
+            ["wget (1.1.0) -> 1.2.0"],
+            "{text}"
+        );
+        assert_eq!(
+            section_lines(&text, SOURCE_CHANGED_HEADER),
+            ["wget 1.1.0"],
+            "{text}"
+        );
+        assert!(
+            text.contains("nothing outdated (already soaked: 0)"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn outdated_skips_pinned_formula() {
         let pin_old = formula_rb("pin", "1.0.0", "oldsha");
         let pin_mid = formula_rb("pin", "1.1.0", "midsha");
@@ -490,6 +543,12 @@ mod tests {
     fn outdated_lists_a_same_version_change_in_its_own_section() {
         let (mut brew, git) = local_tap_world();
         brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+        // HEAD equals the cutoff, so nothing is soaking.
+        git.insert_blob(
+            "headsha",
+            "Formula/a/alpha.rb",
+            formula_rb("alpha", "1.1.0", "midsha"),
+        );
         let mut out = Vec::new();
         let cfg = cfg24();
         let inv = inv_from(&brew, &cfg);
@@ -512,6 +571,7 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("(1.1.0) < 1.1.0"), "{text}");
+        assert!(!text.contains("==> Soaking"), "{text}");
     }
 
     #[test]

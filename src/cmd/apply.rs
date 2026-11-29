@@ -451,6 +451,21 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         }
     }
 
+    /// brew calls a package outdated while a newer artifact soaks; say why
+    /// nothing was installed. A bare run lists it, a named run adds a note.
+    fn note_soaking(&mut self, view: &ResolvedView, name: &str, origin: &str) {
+        let Some(label) = view.soaking_label() else {
+            return;
+        };
+        if self.bare_run {
+            self.soaking.push(format!("{name} {label}"));
+        } else {
+            let (installed_ver, _) = view_versions(view);
+            let hours = self.cfg.effective_hours(origin);
+            self.defer(report::soaking_note(name, &installed_ver, &label, hours));
+        }
+    }
+
     /// A package brewsoak refused or could not act on.
     fn defer_held(&mut self, msg: String) {
         if !self.deferred.iter().any(|(_, text)| *text == msg) {
@@ -853,16 +868,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                     // brew would reinstall it under --greedy; say why we did not.
                     self.defer(latest_note(&name));
                 }
-                // brew calls it outdated; say why nothing was installed.
-                if let Some(label) = view.soaking_label() {
-                    if self.bare_run {
-                        self.soaking.push(format!("{name} {label}"));
-                    } else {
-                        let (installed_ver, _) = view_versions(&view);
-                        let hours = self.cfg.effective_hours(&r.origin);
-                        self.defer(report::soaking_note(&name, &installed_ver, &label, hours));
-                    }
-                }
+                self.note_soaking(&view, &name, &r.origin);
             }
             DesiredAction::LeaveSourceChanged => {
                 if self.brew_verb == "install" {
@@ -872,6 +878,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                     let (installed_ver, _) = view_versions(&view);
                     self.defer(source_changed_note(&name, &installed_ver));
                 }
+                self.note_soaking(&view, &name, &r.origin);
             }
             // Silent, as brew is: the app updates itself. `-v` shows the line.
             DesiredAction::LeaveAutoUpdates => {}
@@ -4363,6 +4370,12 @@ mod tests {
                 let tap = tempfile::tempdir().unwrap();
                 let (mut brew, git) = soak_world(tap.path());
                 brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+                // HEAD equals the cutoff, so nothing is soaking.
+                git.insert_blob(
+                    "headsha",
+                    "Formula/a/alpha.rb",
+                    formula_rb("alpha", "1.1.0", "midsha"),
+                );
                 let before = tree(tap.path());
                 let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), names, flags);
                 assert!(alpha_soak_commands(&brew).is_empty(), "{text}");
@@ -4394,6 +4407,12 @@ mod tests {
             let tap = tempfile::tempdir().unwrap();
             let (mut brew, git) = soak_world(tap.path());
             brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+            // HEAD equals the cutoff, so nothing is soaking.
+            git.insert_blob(
+                "headsha",
+                "Formula/a/alpha.rb",
+                formula_rb("alpha", "1.1.0", "midsha"),
+            );
             let beta = formula_rb("beta", "1.1.0", "midsha");
             git.insert_blob("cutoffsha", "Formula/b/beta.rb", beta.clone());
             git.insert_blob("headsha", "Formula/b/beta.rb", beta);
@@ -4420,6 +4439,38 @@ mod tests {
             assert!(!r.refused, "{text}");
             assert!(summary_has(&text, "upgraded", "1"), "{text}");
             assert!(summary_has(&text, "already soaked", "1"), "{text}");
+        }
+
+        #[test]
+        fn bare_upgrade_lists_a_soaking_same_version_change_under_still_soaking() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = soak_world(tap.path());
+            brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+            let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), &[], &[]);
+            assert!(!r.refused, "{text}");
+            assert!(
+                text.contains("Still soaking (left at the cutoff):\n    alpha 1.2.0\n"),
+                "{text}"
+            );
+            assert!(summary_has(&text, "soaking", "1"), "{text}");
+            assert!(summary_has(&text, "already soaked", "0"), "{text}");
+            assert!(!text.contains("changed source"), "{text}");
+        }
+
+        #[test]
+        fn named_upgrade_of_a_soaking_same_version_change_notes_both_after_each_other() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = soak_world(tap.path());
+            brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+            let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), &["alpha"], &[]);
+            assert!(!r.refused, "{text}");
+            let source = text.find(ALPHA_SOURCE_NOTE).expect(&text);
+            let soaking = text
+                .find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is the newest soaked version")
+                .expect(&text);
+            assert!(source < soaking, "{text}");
+            assert!(summary_has(&text, "soaking", "1"), "{text}");
+            assert!(summary_has(&text, "already soaked", "0"), "{text}");
         }
 
         /// Runs a named `install` or `reinstall` of `alpha` over an installed
