@@ -1287,7 +1287,7 @@ Expected: PASS.
 - [ ] **Step 6: Done gate and commit**
 
 Run: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test`
-Expected: all clean. Also confirm the README claims against the code: `rg -n 'greedy' /Users/efitz/Projects/brewsoakr/src/cli.rs /Users/efitz/Projects/brewsoakr/README.md`.
+Expected: all clean. Also confirm the README claims against the code: `rg -n 'greedy' ~/Projects/brewsoakr/src/cli.rs ~/Projects/brewsoakr/README.md`.
 
 ```bash
 git add src/cli.rs README.md
