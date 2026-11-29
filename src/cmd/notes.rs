@@ -40,6 +40,7 @@ pub fn refusal_message(action: DesiredAction, name: &str, bypass: &str) -> Optio
         DesiredAction::NoOpAlreadySoaked
         | DesiredAction::LeaveAheadOfSoak
         | DesiredAction::LeaveNewerThanCutoff
+        | DesiredAction::LeaveSourceChanged
         | DesiredAction::LeaveAutoUpdates
         | DesiredAction::InstallCutoff => return None,
     };
@@ -113,6 +114,13 @@ pub(super) fn held_tap_note(name: &str, origin_tap: &str, err: &str) -> String {
     )
 }
 
+/// A named `upgrade` or `install` of a package whose source changed at its version.
+pub(super) fn source_changed_note(name: &str, version: &str) -> String {
+    format!(
+        "{name}: installed {version} is the soaked version with a changed source; brew does not reinstall for that, so brewsoak leaves it (brewsoak reinstall {name} installs the soaked copy)"
+    )
+}
+
 pub(super) fn hold_why(action: DesiredAction) -> Option<&'static str> {
     match action {
         DesiredAction::RefuseTooNew => Some("too new (born inside the soak window)"),
@@ -124,6 +132,7 @@ pub(super) fn hold_why(action: DesiredAction) -> Option<&'static str> {
         DesiredAction::NoOpAlreadySoaked
         | DesiredAction::LeaveAheadOfSoak
         | DesiredAction::LeaveNewerThanCutoff
+        | DesiredAction::LeaveSourceChanged
         | DesiredAction::LeaveAutoUpdates
         | DesiredAction::InstallCutoff => None,
     }

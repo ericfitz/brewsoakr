@@ -222,14 +222,8 @@ pub fn info(
                         .map(report::identity_version)
                         .as_deref(),
                 );
-            let installed_ver = view.installed.as_ref().map(report::identity_version);
-            let cutoff_ver = view.cutoff.as_ref().map(report::identity_version);
             if redefined {
                 writeln!(out, "action: would reinstall (latest definition changed)")?;
-            } else if view.action == DesiredAction::InstallCutoff
-                && report::source_changed(installed_ver.as_deref(), cutoff_ver.as_deref())
-            {
-                writeln!(out, "action: would upgrade (source changed)")?;
             } else {
                 let soaking = view
                     .soaking_label()
@@ -360,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn info_labels_a_same_version_change() {
+    fn info_shows_a_same_version_change_as_up_to_date() {
         let (mut brew, git) = local_tap_world();
         brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
         let cfg = cfg24();
@@ -387,14 +381,14 @@ mod tests {
         for want in [
             "installed: 1.1.0",
             "cutoff: 1.1.0",
-            "action: would upgrade (source changed)",
+            "action: up to date (source changed; leave installed)",
         ] {
             assert!(named.lines().any(|l| l == want), "{want}: {named}");
         }
         let bare = run(&[]);
         assert!(
             bare.lines()
-                .any(|l| l == "alpha  1.1.0  would upgrade (source changed)"),
+                .any(|l| l == "alpha  1.1.0  up to date (source changed; leave installed)"),
             "{bare}"
         );
     }

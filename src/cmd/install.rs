@@ -497,7 +497,10 @@ mod tests {
         .expect("reinstall");
         let text = String::from_utf8(out).unwrap();
         assert_eq!(result.brew_status, Some(1), "{text}");
-        assert!(summary_has(&text, "upgraded", "0"), "{text}");
+        assert!(
+            summary_has(&text, "reinstalled", "0") && summary_has(&text, "upgraded", "0"),
+            "{text}"
+        );
     }
 
     #[test]

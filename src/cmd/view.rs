@@ -95,6 +95,9 @@ pub(super) struct ResolvedView {
     /// At the cutoff, with a newer HEAD artifact still inside the soak window
     /// (`eligibility::newer_soaking`). Read it through `newer_soaking()`.
     pub(super) soaking: bool,
+    /// brew's reason (first line) when it could not order installed against
+    /// the cutoff; `None` when it answered or was not asked.
+    pub(super) order_error: Option<String>,
 }
 
 impl ResolvedView {
@@ -146,15 +149,38 @@ pub(super) fn resolve_view(
 /// brewsoak never downgrades. `desired_action` says `InstallCutoff` for any
 /// installed version that differs from the cutoff, so ask brew which side is
 /// newer: an installed version strictly newer than the cutoff is left alone,
-/// and a comparison brew cannot make holds the package.
+/// and a comparison brew cannot make holds the package. An installed version
+/// equal to the cutoff's, with a different source, is left alone too: brew
+/// ignores such a change, so it is never planned as an install (issue #30).
 pub(super) fn settle_order(brew: &impl Brew, kind: PkgKind, view: &mut ResolvedView) {
+    if view.action == DesiredAction::InstallCutoff
+        && report::source_changed(
+            view.installed
+                .as_ref()
+                .map(report::identity_version)
+                .as_deref(),
+            view.cutoff
+                .as_ref()
+                .map(report::identity_version)
+                .as_deref(),
+        )
+    {
+        view.action = DesiredAction::LeaveSourceChanged;
+        return;
+    }
     let Some(pair) = order_pair(kind, view) else {
         return;
     };
-    let order = brew
-        .compare_versions(std::slice::from_ref(&pair))
-        .ok()
-        .and_then(|answers| answers.into_iter().next());
+    let order = match brew.compare_versions(std::slice::from_ref(&pair)) {
+        Ok(answers) => answers.into_iter().next(),
+        Err(e) => {
+            view.order_error = Some(match e {
+                crate::error::Error::Brew { message, .. } => crate::error::first_line(&message),
+                other => crate::error::first_line(&other.to_string()),
+            });
+            None
+        }
+    };
     view.action = match order {
         Some(std::cmp::Ordering::Greater) => DesiredAction::LeaveNewerThanCutoff,
         Some(_) => DesiredAction::InstallCutoff,
@@ -163,8 +189,8 @@ pub(super) fn settle_order(brew: &impl Brew, kind: PkgKind, view: &mut ResolvedV
 }
 
 /// The versions to order for a would-be install over an installed version.
-/// An equal version string (a different artifact, same version) is an
-/// upgrade, and `:latest` has no order.
+/// An equal version string has no order (`settle_order` leaves a source change
+/// at the same version alone), and neither does `:latest`.
 pub(super) fn order_pair(kind: PkgKind, view: &ResolvedView) -> Option<crate::brew::VersionPair> {
     if view.action != DesiredAction::InstallCutoff {
         return None;
@@ -340,6 +366,7 @@ pub(super) fn resolve_view_unordered(
         auto_updates,
         latest,
         soaking,
+        order_error: None,
     }))
 }
 
@@ -577,9 +604,9 @@ mod tests {
     use crate::cmd::apply::reinstall;
     use crate::cmd::test_support::{
         OUTDATED_HEADER, cask_rb, cfg24, core_snaps, formula_pkg, formula_rb, greedy_outdated,
-        greedy_upgrade, greedy_world, inv_from, lock_runs, many_detect_world, openssl_is_newer,
-        openssl_repoint_world, run_is_name_install, section_lines, spawns, test_cache,
-        upgrade_names,
+        greedy_upgrade, greedy_world, inv_from, local_tap_world, lock_runs, many_detect_world,
+        openssl_is_newer, openssl_repoint_world, run_is_name_install, section_lines, spawns,
+        test_cache, upgrade_names,
     };
     use crate::cmd::upgrade::upgrade;
 
@@ -601,6 +628,7 @@ mod tests {
             auto_updates: false,
             latest: false,
             soaking: false,
+            order_error: None,
         }
     }
 
@@ -711,14 +739,71 @@ mod tests {
         );
         assert!(
             text.contains(
-                "openssl@3: brew could not compare installed 3.6.5 with cutoff 3.5.9; holding it"
+                "openssl@3: brew could not compare installed 3.6.5 with cutoff 3.5.9 (brew ruby exploded); holding it"
             ),
             "{text}"
         );
         assert!(summary_has(&text, "held", "1"), "{text}");
         let text = greedy_outdated(&brew, &git, &snaps, &[]);
         assert!(section_lines(&text, OUTDATED_HEADER).is_empty(), "{text}");
-        assert_eq!(section_lines(&text, "==> Held").len(), 1, "{text}");
+        assert_eq!(
+            section_lines(&text, "==> Held"),
+            [
+                "openssl@3: could not compare the installed version with the cutoff (brew: brew ruby exploded)"
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn one_unorderable_package_does_not_hold_the_others() {
+        let (mut brew, git, snaps) = openssl_repoint_world();
+        git.insert_blob(
+            "cutoffsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.1.0", "midsha"),
+        );
+        git.insert_blob(
+            "headsha",
+            "Formula/w/wget.rb",
+            formula_rb("wget", "1.1.0", "midsha"),
+        );
+        brew.installed
+            .push(formula_pkg("wget", formula_rb("wget", "1.0.0", "oldsha")));
+        brew.failing_pairs.insert(
+            ("3.6.5".into(), "3.5.9".into()),
+            "Version must not be empty".into(),
+        );
+        let text = greedy_upgrade(&brew, &git, &snaps, &[]);
+        assert!(
+            text.contains(
+                "openssl@3: brew could not compare installed 3.6.5 with cutoff 3.5.9 (Version must not be empty); holding it"
+            ),
+            "{text}"
+        );
+        assert!(run_is_name_install(&lock_runs(&brew), "wget"), "{text}");
+        assert!(
+            !run_is_name_install(&lock_runs(&brew), "openssl@3"),
+            "{text}"
+        );
+        assert!(summary_has(&text, "held", "1"), "{text}");
+        assert_eq!(brew.compares.lock().unwrap()[0].len(), 2, "{text}");
+    }
+
+    #[test]
+    fn one_undetectable_source_does_not_cost_the_other_packages_their_versions() {
+        let (mut brew, git, snaps) = detect_world();
+        brew.detections.insert(
+            ("https://example.com/crafty-25.2.tar.gz".into(), None),
+            "d25.2".into(),
+        );
+        brew.failing_sources.insert(
+            ("https://example.com/crafty-25.3.tar.gz".into(), None),
+            "invalid %-encoding".into(),
+        );
+        let text = greedy_upgrade(&brew, &git, &snaps, &[]);
+        assert!(text.contains("18 -> 19"), "{text}");
+        assert!(!text.contains("d25.2"), "{text}");
     }
 
     #[test]
@@ -738,22 +823,95 @@ mod tests {
         assert!(text.contains(OPENSSL_NOTE), "{text}");
     }
 
+    fn revision_view(installed: String) -> ResolvedView {
+        let rev = |sha: &str| {
+            format!(
+                "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"{sha}\"\n  revision 1\nend\n"
+            )
+        };
+        let (mut brew, git) = local_tap_world();
+        git.insert_blob("cutoffsha", "Formula/a/alpha.rb", rev("midsha"));
+        git.insert_blob("headsha", "Formula/a/alpha.rb", rev("midsha"));
+        brew.installed = vec![];
+        resolve_view(
+            &brew,
+            &git,
+            &core_snaps(),
+            test_cache(),
+            "homebrew/core",
+            "alpha",
+            PkgKind::Formula,
+            Some(&installed),
+        )
+        .unwrap()
+        .expect("parseable")
+    }
+
     #[test]
-    fn same_version_with_a_different_artifact_still_upgrades_without_asking_brew() {
+    fn a_revision_on_both_sides_is_still_the_same_version() {
+        let rev_old = "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"oldsha\"\n  revision 1\nend\n";
+        let view = revision_view(rev_old.to_string());
+        assert_eq!(view.action, DesiredAction::LeaveSourceChanged);
+    }
+
+    #[test]
+    fn a_revision_bump_is_still_an_upgrade() {
+        let view = revision_view(formula_rb("alpha", "1.1.0", "midsha"));
+        assert_eq!(view.action, DesiredAction::InstallCutoff);
+    }
+
+    #[test]
+    fn same_version_with_a_different_source_plans_no_install() {
+        // Regression test for #30: brew ignores a same-version source change,
+        // so planning an install only printed a warning.
         let (mut brew, git, snaps) = openssl_repoint_world();
         brew.installed = vec![formula_pkg(
             "openssl@3",
             formula_rb("openssl@3", "3.5.9", "oldsha"),
         )];
         let text = greedy_upgrade(&brew, &git, &snaps, &[]);
-        assert!(
-            run_is_name_install(&lock_runs(&brew), "openssl@3"),
-            "{text}"
-        );
+        let runs = lock_runs(&brew);
+        assert!(!run_is_name_install(&runs, "openssl@3"), "{text}");
+        let visible = brew.visible_runs.lock().unwrap().clone();
+        for args in runs.iter().chain(visible.iter()) {
+            let verb = args.first().map(String::as_str).unwrap_or_default();
+            assert!(
+                !matches!(verb, "install" | "upgrade" | "reinstall"),
+                "{args:?}\n{text}"
+            );
+        }
         assert!(
             brew.compares.lock().unwrap().is_empty(),
             "equal version strings are not compared"
         );
+        assert!(
+            text.contains("Upgrading soaked packages (0 of 1)"),
+            "{text}"
+        );
+        assert!(summary_has(&text, "upgraded", "0"), "{text}");
+        assert!(summary_has(&text, "already soaked", "1"), "{text}");
+        assert!(summary_has(&text, "skipped", "0"), "{text}");
+        assert!(
+            !text.contains("brew left the installed version in place"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn settle_order_leaves_a_same_version_change_and_nothing_else() {
+        let brew = MockBrew::new();
+        let mut view = cask_view("1.0", "1.0");
+        settle_order(&brew, PkgKind::Cask, &mut view);
+        assert_eq!(view.action, DesiredAction::LeaveSourceChanged);
+        assert!(brew.compares.lock().unwrap().is_empty());
+        for (installed, cutoff) in [
+            (":latest", ":latest"),
+            ("3.39.11,dy27whJwwmb,a", "3.39.11,8QQF2ciKqxM,a"),
+        ] {
+            let mut view = cask_view(installed, cutoff);
+            settle_order(&brew, PkgKind::Cask, &mut view);
+            assert_eq!(view.action, DesiredAction::InstallCutoff, "{installed}");
+        }
     }
 
     #[test]

@@ -91,6 +91,7 @@ pub fn human_action(action: DesiredAction) -> &'static str {
         DesiredAction::LeaveAheadOfSoak => "ahead of soak (leave installed)",
         DesiredAction::LeaveAutoUpdates => "auto-updates (left to the app; name it to upgrade)",
         DesiredAction::LeaveNewerThanCutoff => "ahead of soak (newer than cutoff; leave installed)",
+        DesiredAction::LeaveSourceChanged => "up to date (source changed; leave installed)",
         DesiredAction::HoldUnordered => "held: could not compare versions",
         DesiredAction::RefuseTooNew => "held: too new",
         DesiredAction::RefuseYanked => "held: yanked",
@@ -112,9 +113,6 @@ pub fn compact_info_line(
             let cut = cutoff.map(identity_version).unwrap_or_else(|| "?".into());
             if latest_redefined(Some(&inst), Some(&cut)) {
                 return format!("{name}  {inst}  definition changed; would reinstall");
-            }
-            if source_changed(Some(&inst), Some(&cut)) {
-                return format!("{name}  {inst}  would upgrade (source changed)");
             }
             format!("{name}  {inst}  would upgrade to {cut}")
         }
@@ -174,6 +172,10 @@ pub fn evaluate_line(
             "ahead of soak; installed {} is newer than cutoff {}; {did}",
             inst.unwrap_or("?"),
             cut.unwrap_or("?")
+        ),
+        DesiredAction::LeaveSourceChanged => format!(
+            "up to date; installed {} has the cutoff's version and a changed source, which brew leaves alone; {did}",
+            inst.unwrap_or("?")
         ),
         DesiredAction::HoldUnordered => format!(
             "held; could not compare installed {} with cutoff {}; {did}",
@@ -256,14 +258,19 @@ pub fn nosoak_header_running(verb: Verb, dry_run: bool, brew_verbs: &[&str]) -> 
 
 /// One `label  value` row per count, values right-aligned in one column and
 /// zero rows kept. The caller's `Section` supplies the indent.
-pub fn summary_lines(c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<String> {
+pub fn summary_lines(verb: Verb, c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<String> {
     let upgraded = if c.dry_run {
         "would upgrade"
     } else {
         "upgraded"
     };
-    let mut rows: Vec<(&str, String)> = vec![
-        (upgraded, c.upgraded.to_string()),
+    let mut rows: Vec<(&str, String)> = vec![(upgraded, c.upgraded.to_string())];
+    // Only a reinstall run reinstalls; it has no dry run (`apply::reinstall`
+    // refuses one), so the row has no "would" form (#36).
+    if verb == Verb::Reinstall {
+        rows.push(("reinstalled", c.reinstalled.to_string()));
+    }
+    rows.extend([
         ("already soaked", c.soaked.to_string()),
         ("soaking", c.soaking.to_string()),
         ("held", c.held.to_string()),
@@ -274,17 +281,18 @@ pub fn summary_lines(c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<Stri
         ("auto-updates", c.auto_updates.to_string()),
         ("installed", quiet::human_size(added_bytes)),
         ("freed", quiet::human_size(freed_bytes)),
-    ];
+    ]);
     let lw = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
     let vw = rows.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
     rows.drain(..)
         .map(|(label, value)| {
             let mut line = format!("{label:<lw$} {value:>vw$}");
             if label == "no-soak" && c.no_soak > 0 {
-                let did = if c.dry_run {
-                    "would upgrade"
-                } else {
-                    "upgraded"
+                let did = match (c.dry_run, verb) {
+                    (true, _) => "would upgrade",
+                    // The no-soak pass of a reinstall runs `brew reinstall`.
+                    (false, Verb::Reinstall) => "reinstalled",
+                    (false, Verb::Upgrade | Verb::Install) => "upgraded",
                 };
                 line.push_str(&format!(
                     "  ({} {did}, {} already up-to-date",
@@ -310,7 +318,12 @@ pub fn origin_line(name: &str, origin: &str, hours: SoakHours, class: PkgClass) 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Counts {
+    /// Installs that moved a package to a different version (targets and
+    /// dependencies alike).
     pub upgraded: usize,
+    /// Same-version `brew reinstall`s of a named reinstall: a source change
+    /// or a true repair. Shown only in a reinstall run's summary.
+    pub reinstalled: usize,
     pub soaked: usize,
     /// At the cutoff with a newer artifact still soaking; not in `soaked`.
     pub soaking: usize,
@@ -335,7 +348,9 @@ impl Counts {
         match action {
             DesiredAction::InstallCutoff => self.upgraded += 1,
             DesiredAction::NoOpAlreadySoaked if soaking => self.soaking += 1,
-            DesiredAction::NoOpAlreadySoaked => self.soaked += 1,
+            DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged => {
+                self.soaked += 1
+            }
             DesiredAction::LeaveAheadOfSoak | DesiredAction::LeaveNewerThanCutoff => {
                 self.ahead += 1
             }
@@ -369,7 +384,12 @@ mod tests {
     #[test]
     fn summary_lines_table() {
         let mb = 1024 * 1024;
-        let got = summary_lines(&sample_counts(), 31 * mb + mb / 5, 28 * mb + mb / 2);
+        let got = summary_lines(
+            Verb::Upgrade,
+            &sample_counts(),
+            31 * mb + mb / 5,
+            28 * mb + mb / 2,
+        );
         let want = [
             "upgraded            2",
             "already soaked    162",
@@ -391,23 +411,50 @@ mod tests {
         let mut c = sample_counts();
         c.no_soak_no_result = 1;
         assert!(
-            summary_lines(&c, 0, 0)[7]
+            summary_lines(Verb::Upgrade, &c, 0, 0)[7]
                 .ends_with("  (1 upgraded, 3 already up-to-date, 1 no result)")
         );
         c.dry_run = true;
-        let lines = summary_lines(&c, 0, 0);
+        let lines = summary_lines(Verb::Upgrade, &c, 0, 0);
         assert!(lines[0].starts_with("would upgrade"), "{lines:?}");
         assert!(lines[7].contains("(1 would upgrade, "), "{lines:?}");
         c.no_soak = 0;
         assert!(
-            summary_lines(&c, 0, 0)[7].ends_with("0"),
+            summary_lines(Verb::Upgrade, &c, 0, 0)[7].ends_with("0"),
             "no suffix at zero"
         );
     }
 
     #[test]
+    fn summary_of_a_reinstall_counts_reinstalls_apart_from_upgrades() {
+        let c = Counts {
+            reinstalled: 3,
+            ..sample_counts()
+        };
+        let lines = summary_lines(Verb::Reinstall, &c, 0, 0);
+        assert!(
+            lines[0].starts_with("upgraded ") && lines[0].ends_with(" 2"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("reinstalled ") && lines[1].ends_with(" 3"),
+            "{lines:?}"
+        );
+        assert!(lines[8].contains("(1 reinstalled, "), "{lines:?}");
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        for verb in [Verb::Upgrade, Verb::Install] {
+            let lines = summary_lines(verb, &c, 0, 0);
+            assert!(
+                lines.iter().all(|l| !l.starts_with("reinstalled")),
+                "{lines:?}"
+            );
+            assert_eq!(lines.len(), 11, "{lines:?}");
+        }
+    }
+
+    #[test]
     fn summary_keeps_zero_rows() {
-        let got = summary_lines(&Counts::default(), 0, 0);
+        let got = summary_lines(Verb::Upgrade, &Counts::default(), 0, 0);
         assert_eq!(got.len(), 11, "{got:?}");
         assert!(
             got[9].starts_with("installed") && got[9].ends_with(" 0B"),
@@ -589,21 +636,24 @@ mod tests {
     }
 
     #[test]
-    fn compact_info_line_labels_a_same_version_change() {
+    fn compact_info_line_shows_a_same_version_change_as_up_to_date() {
         let line = compact_info_line(
             "liblinear",
             Some(&formula_sha("2.50", 0, "a")),
             Some(&formula_sha("2.50", 0, "b")),
-            DesiredAction::InstallCutoff,
+            DesiredAction::LeaveSourceChanged,
         );
-        assert_eq!(line, "liblinear  2.50  would upgrade (source changed)");
+        assert_eq!(
+            line,
+            "liblinear  2.50  up to date (source changed; leave installed)"
+        );
         let line = compact_info_line(
-            "x",
-            Some(&formula_sha("1.0", 1, "a")),
-            Some(&formula_sha("1.0", 1, "b")),
+            "liblinear",
+            Some(&formula_sha("2.49", 0, "a")),
+            Some(&formula_sha("2.50", 0, "b")),
             DesiredAction::InstallCutoff,
         );
-        assert_eq!(line, "x  1.0_1  would upgrade (source changed)");
+        assert_eq!(line, "liblinear  2.49  would upgrade to 2.50");
     }
 
     #[test]
@@ -631,6 +681,37 @@ mod tests {
         assert_eq!(
             line,
             "liblinear: installing cutoff 2.50; installed 2.50 has the same version and a changed source; classified for info"
+        );
+    }
+
+    #[test]
+    fn evaluate_line_says_a_same_version_change_is_left() {
+        let (a, b) = (formula_sha("2.50", 0, "a"), formula_sha("2.50", 0, "b"));
+        let line = evaluate_line(
+            "liblinear",
+            DesiredAction::LeaveSourceChanged,
+            Some(&a),
+            Some(&b),
+            None,
+            false,
+            "left unchanged",
+        );
+        assert_eq!(
+            line,
+            "liblinear: up to date; installed 2.50 has the cutoff's version and a changed source, which brew leaves alone; left unchanged"
+        );
+    }
+
+    #[test]
+    fn counts_note_a_same_version_change_as_already_soaked() {
+        let mut counts = Counts::default();
+        counts.note(DesiredAction::LeaveSourceChanged, false);
+        assert_eq!(
+            counts,
+            Counts {
+                soaked: 1,
+                ..Counts::default()
+            }
         );
     }
 

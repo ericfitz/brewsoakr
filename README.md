@@ -197,7 +197,7 @@ packages (brew decides; runs brew install and brew upgrade)`.
 | `outdated` | What `upgrade` would change, plus held / ahead / pinned. |
 | `upgrade` | Install soaked cutoff artifacts for eligible installed packages. |
 | `install` | Install the soaked cutoff artifact if eligible. |
-| `reinstall` | True repair via `brew` when installed == HEAD; otherwise cutoff. |
+| `reinstall` | True repair via `brew` when installed == HEAD; otherwise cutoff, and for a same-version source change a `brew reinstall` of the soaked copy. |
 | `info` | Installed / cutoff / HEAD and the action brewsoak would take. |
 | `--version` / `-V` | Print `brewsoak <version>`. |
 | `--help` / `-h` | brewsoak help. `help install` is soak-aware; `help services` is `brew help`. |
@@ -353,7 +353,10 @@ has no soak snapshot this run, passes when brew counts it as up to date. When
 brew does not, the target is refused with
 ``cannot install <target>: dependency <dep>: tap <tap> could not be refreshed, and brew does not count the installed <dep> as up to date;`` (followed by the refresh error) or
 ``cannot install <target>: dependency <dep>: tap <tap> has no soak snapshot this run, and brew does not count the installed <dep> as up to date``,
-each followed by ``use `<bypass>` to bypass brewsoak.``
+each followed by ``use `<bypass>` to bypass brewsoak.`` When brew cannot answer
+the question at all, the target is held with
+``held <target>: dependency <dep>: brew could not describe it by name (<first line>)``,
+or with the untrusted-tap or tap-not-ready hold of that dependency's tap.
 
 For packages from the tap, the hold texts are:
 
@@ -369,7 +372,9 @@ For packages from the tap, the hold texts are:
   the package is already installed; brew's `Not upgrading <dep>, ...` line
   (without its `Warning: ` or `Error: ` prefix), when brew said it left the dependency
   alone; or `brew ran, but its keg is not from brewsoak's tap at the cutoff
-  version`, when brew reported success and the receipt check then failed.
+  version`, when brew reported success and the receipt check then failed. Each
+  reason may carry the suffix `; brew could not describe it by name (<first
+  line>)`, when brew could not answer the by-name check that follows.
 - `<name>: brew left the installed version in place: <reason>`. brew exited 0
   for a target but did not install it, so brewsoak counts it as `skipped`, not
   `upgraded`; it is not a failure and does not change the exit status. The
@@ -407,11 +412,18 @@ not hold anything.
 
 ## Output
 
-A package whose file changed without a version change is labeled
-`(source changed)`: `<name> <version> (source changed)` in `outdated` and on
-the upgrade line, and `would upgrade (source changed)` in `info`, not as
-`X < X`. brew answers "already installed" for the same version, so such
-a package is counted as skipped on each run until its version changes.
+A package whose file changed without a version change (a new `sha256`, or for a
+cask a new `url`, at the same version) is left as it is by `upgrade` and
+`install`, because brew itself ignores such a change. `outdated` lists it under
+`==> Source changed (same version; left installed; brewsoak reinstall <name>
+installs it)`, `info` shows `up to date (source changed; leave installed)`, and
+a bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
+saying so, and `install <name>` prints `<name> is already installed` before it.
+`brewsoak reinstall <name>` installs the soaked copy with `brew reinstall`. The
+package may stay listed afterward when its bottle was not rebuilt with the
+source change: brew would then pour the old bottle and the keg would keep the
+old formula copy. That outcome is expected but has not been verified against
+real brew. Otherwise it is installed when its version next changes.
 
 brewsoak summarizes `brew`'s install output: one line announcing each package
 it changes, then a short line per download and install step. Bottle manifests,

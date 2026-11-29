@@ -472,6 +472,21 @@ pub(super) fn auto_updates_world() -> (MockBrew, InMemoryGit, Snapshots) {
     (brew, git, core_snaps())
 }
 
+/// `auto_updates_world` with the installed `alt-tab` at the cutoff's own
+/// version 7.38.1 but a different source (full receipt, other sha256).
+pub(super) fn same_version_cask_world() -> (MockBrew, InMemoryGit, Snapshots) {
+    let (mut brew, git, snaps) = auto_updates_world();
+    let rb = format!("{}  auto_updates true\n", cask_rb("alt-tab", "7.38.1"));
+    git.insert_blob("caskcut", "Casks/a/alt-tab.rb", rb.clone());
+    git.insert_blob("caskhead", "Casks/a/alt-tab.rb", rb);
+    brew.installed = vec![cask_pkg_from(
+        "alt-tab",
+        "homebrew/cask",
+        cask_rb("alt-tab", "7.38.1").replace("cafebabe", "0ddba11"),
+    )];
+    (brew, git, snaps)
+}
+
 pub(super) fn greedy(argv: &[&str]) -> flags::Greedy {
     flags::greedy_mode(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>())
 }

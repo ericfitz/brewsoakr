@@ -25,6 +25,12 @@ pub enum DesiredAction {
     /// brew could not order the installed version against the cutoff, so
     /// installing the cutoff might downgrade. Set only by `cmd::resolve_view`.
     HoldUnordered,
+    /// Installed at the cutoff's version (the `report::identity_version` strings
+    /// are equal, revision included) from a different source (`sha256`, or a
+    /// cask's `url`). brew ignores such a change, so nothing is installed (issue
+    /// #30). Not a `:latest` cask, which stays `InstallCutoff`. Set only by
+    /// `cmd::resolve_view`.
+    LeaveSourceChanged,
     InstallCutoff,
     RefuseTooNew,
     RefuseYanked,
@@ -33,7 +39,8 @@ pub enum DesiredAction {
 
 /// `InstallCutoff` here means "differs from the cutoff"; it is not yet known
 /// to be an upgrade. `cmd::resolve_view` orders the versions with brew and
-/// turns a would-be downgrade into `LeaveNewerThanCutoff`.
+/// turns a would-be downgrade into `LeaveNewerThanCutoff` and a same-version
+/// source change into `LeaveSourceChanged`.
 ///
 /// `cutoff_blob` / `head_blob` are raw git bytes. `today` is `YYYY-MM-DD`.
 /// `installed` is parsed receipt identity.

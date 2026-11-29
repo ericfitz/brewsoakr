@@ -236,7 +236,19 @@ impl<B: Brew, G: GitStore> CutoffDepWalk<'_, '_, B, G> {
                     || (!origin::is_core_or_cask(&pkg.origin)
                         && self.snaps.tap(&pkg.origin).is_none())
                 {
-                    if self.unrefreshed_dep_satisfied(pkg)? {
+                    // brew's own dependency test, with its text kept when it
+                    // cannot answer.
+                    let query = NameQuery {
+                        kind: pkg.kind,
+                        name: pkg.name.clone(),
+                        origin: pkg.origin.to_ascii_lowercase(),
+                        cutoff_sha256: None,
+                    };
+                    let Some(answer) = self.ask_by_name(Role::Check, &installed_name, &query)?
+                    else {
+                        return Ok(());
+                    };
+                    if answer.satisfied {
                         continue;
                     }
                     let reason = match held_err {
@@ -327,22 +339,6 @@ impl<B: Brew, G: GitStore> CutoffDepWalk<'_, '_, B, G> {
                 .push((origin_tap.to_string(), name.to_string(), kind));
         }
         Ok(())
-    }
-
-    /// brew's own dependency test for an installed dependency whose cutoff is
-    /// unknown this run. False when brew says no or cannot answer.
-    fn unrefreshed_dep_satisfied(&self, pkg: &Pkg) -> Result<bool, Error> {
-        let query = NameQuery {
-            kind: pkg.kind,
-            name: pkg.name.clone(),
-            origin: pkg.origin.to_ascii_lowercase(),
-            cutoff_sha256: None,
-        };
-        match self.brew.by_name(std::slice::from_ref(&query)) {
-            Ok(rows) => Ok(matches!(rows.into_iter().next(), Some(Ok(row)) if row.satisfied)),
-            Err(Error::Brew { .. }) => Ok(false),
-            Err(e) => Err(e),
-        }
     }
 
     /// A member of a third-party tap keeps the by-name gate: brew's own
@@ -1998,8 +1994,183 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(
             text.contains(
-                "cannot install terraform: dependency widget: tap acme/tools could not be refreshed, and brew does not count the installed widget as up to date;"
-            ) && text.contains("fatal: boom"),
+                "held terraform: dependency widget: brew could not describe it by name (Error: boom)"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "terraform: dependency widget: brew could not describe it by name (Error: boom); use `brew install hashicorp/tap/terraform` to bypass brewsoak."
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("does not count the installed widget"),
+            "{text}"
+        );
+        assert!(summary_has(&text, "held", "1"), "{text}");
+    }
+
+    #[test]
+    fn installed_dep_brew_refuses_for_an_untrusted_tap_keeps_that_hold() {
+        let git = InMemoryGit::new();
+        git.insert_blob(
+            "tapcut",
+            "Formula/terraform.rb",
+            formula_rb("terraform", "1.1.0", "midsha"),
+        );
+        git.insert_blob(
+            "taphead",
+            "Formula/terraform.rb",
+            formula_rb("terraform", "1.2.0", "newsha"),
+        );
+        let tap = tempfile::tempdir().unwrap();
+        let mut deps = BTreeMap::new();
+        deps.insert(
+            "terraform".to_string(),
+            vec!["acme/tools/widget".to_string()],
+        );
+        let mut by_name = BTreeMap::new();
+        by_name.insert("widget".to_string(), Err("Error: widget: Refusing to load formula acme/tools/widget from untrusted tap acme/tools.".to_string()));
+        let brew = MockBrew {
+            by_name,
+            deps,
+            installed: vec![formula_pkg_from(
+                "widget",
+                "acme/tools",
+                formula_rb("widget", "2.0.0", "w1"),
+            )],
+            taps: vec![
+                tapped(
+                    "hashicorp/tap",
+                    Some("https://github.com/hashicorp/homebrew-tap"),
+                ),
+                tapped("acme/tools", Some("https://github.com/acme/homebrew-tools")),
+            ],
+            ..MockBrew::new()
+        };
+        let cfg = cfg24();
+        let inv = inv_from(&brew, &cfg);
+        let mut snaps = tap_snaps(&git, "hashicorp/tap", Some("tapcut"), "taphead");
+        snaps
+            .held_taps
+            .insert("acme/tools".into(), "fatal: boom".into());
+        let cache = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let r = install(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git,
+            &snaps,
+            cache.path(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["hashicorp/tap/terraform".into()],
+            false,
+            false,
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        assert!(r.refused);
+        assert!(
+            lock_runs(&brew)
+                .iter()
+                .chain(brew.visible_runs.lock().unwrap().iter())
+                .all(|a| a.first().map(String::as_str) != Some("install")),
+            "no install ran"
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("held terraform: dependency widget: brew does not trust tap acme/tools"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "terraform: dependency widget: brew does not trust tap acme/tools; run brew trust acme/tools, or add it to NO_SOAK"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn installed_dep_brew_refuses_for_the_soak_tap_is_the_tap_not_ready_hold() {
+        let git = InMemoryGit::new();
+        git.insert_blob(
+            "tapcut",
+            "Formula/terraform.rb",
+            formula_rb("terraform", "1.1.0", "midsha"),
+        );
+        git.insert_blob(
+            "taphead",
+            "Formula/terraform.rb",
+            formula_rb("terraform", "1.2.0", "newsha"),
+        );
+        let tap = tempfile::tempdir().unwrap();
+        let mut deps = BTreeMap::new();
+        deps.insert(
+            "terraform".to_string(),
+            vec!["acme/tools/widget".to_string()],
+        );
+        let mut by_name = BTreeMap::new();
+        by_name.insert("widget".to_string(), Err("Error: Refusing to load formula ericfitz/brewsoak/widget from untrusted tap ericfitz/brewsoak.".to_string()));
+        let brew = MockBrew {
+            by_name,
+            deps,
+            installed: vec![formula_pkg_from(
+                "widget",
+                "acme/tools",
+                formula_rb("widget", "2.0.0", "w1"),
+            )],
+            taps: vec![
+                tapped(
+                    "hashicorp/tap",
+                    Some("https://github.com/hashicorp/homebrew-tap"),
+                ),
+                tapped("acme/tools", Some("https://github.com/acme/homebrew-tools")),
+            ],
+            ..MockBrew::new()
+        };
+        let cfg = cfg24();
+        let inv = inv_from(&brew, &cfg);
+        let mut snaps = tap_snaps(&git, "hashicorp/tap", Some("tapcut"), "taphead");
+        snaps
+            .held_taps
+            .insert("acme/tools".into(), "fatal: boom".into());
+        let cache = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let r = install(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git,
+            &snaps,
+            cache.path(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["hashicorp/tap/terraform".into()],
+            false,
+            false,
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        assert!(r.refused);
+        assert!(
+            lock_runs(&brew)
+                .iter()
+                .chain(brew.visible_runs.lock().unwrap().iter())
+                .all(|a| a.first().map(String::as_str) != Some("install")),
+            "no install ran"
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("held terraform: brewsoak's tap is not ready"),
+            "{text}"
+        );
+        assert!(
+            text.contains("brew does not trust it yet; run brew trust ericfitz/brewsoak once"),
             "{text}"
         );
     }
@@ -3330,8 +3501,12 @@ mod gate_tests {
         let text = String::from_utf8(out).unwrap();
         assert!(
             text.contains(
-                "cannot install terraform: dependency widget: tap acme/tools could not be refreshed, and brew does not count the installed widget as up to date;"
-            ) && text.contains("fatal: boom"),
+                "held terraform: dependency widget: brew could not describe it by name (Error: brew ruby crashed)"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("does not count the installed widget"),
             "{text}"
         );
     }

@@ -506,6 +506,8 @@ Usage: brewsoak reinstall <name> ...
 
 If the installed identity equals HEAD, runs brew reinstall (true repair).
 Otherwise installs the soaked cutoff artifact. Ahead-of-soak is refused.
+A same-version source change is also reinstalled from the soaked cutoff.
+brew reinstall has no dry run, so --dry-run is refused.
 user/repo/name tokens are soaked (or no-soak) like any other package.
 
   -v, --verbose   print soak window and a line for every package evaluated
@@ -518,7 +520,8 @@ user/repo/name tokens are soaked (or no-soak) like any other package.
 Usage: brewsoak outdated
 
 List installed packages that upgrade would change, plus held,
-ahead-of-soak, auto-updates, and pinned sections.
+ahead-of-soak, auto-updates, and pinned sections. A same-version source
+change is listed under Source changed, not Outdated.
 
   -g, --greedy              list self-updating casks behind their cutoff
                             under Outdated instead of Auto-updates, and

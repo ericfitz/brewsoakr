@@ -49,17 +49,100 @@ pub struct SessionReport {
 /// Two version strings to order: `(kind, installed, other)`.
 pub type VersionPair = (PkgKind, String, String);
 
-/// Runs under `brew ruby -e`: ARGV holds `kind installed other` triples, and
-/// each prints one `<=>` result. The strings arrive as arguments, never as
-/// Ruby source. Formulae use `PkgVersion` so a `_N` revision orders.
-const COMPARE_VERSIONS_RUBY: &str = r#"ARGV.each_slice(3) do |kind, a, b|
-  puts(kind == "cask" ? Version.new(a) <=> Version.new(b) : PkgVersion.parse(a) <=> PkgVersion.parse(b))
+/// Runs under `brew ruby -e`: ARGV holds `kind installed other` triples; each
+/// prints `OK <i> <order>` (`-1`, `0`, `1`, or empty when brew cannot order
+/// the pair) or `ERR <i> <class> <message>`, tab-separated, `<i>` counting
+/// triples from 0. The strings arrive as arguments, never as Ruby source.
+/// Formulae use `PkgVersion` so a `_N` revision orders.
+const COMPARE_VERSIONS_RUBY: &str = r#"ARGV.each_slice(3).with_index do |(kind, a, b), i|
+  begin
+    order = kind == "cask" ? Version.new(a) <=> Version.new(b) : PkgVersion.parse(a) <=> PkgVersion.parse(b)
+    puts ["OK", i, order].join("\t")
+  rescue StandardError, ScriptError => e
+    puts ["ERR", i, e.class.to_s.tr("\t", " "), e.message.lines.first.to_s.strip.tr("\t", " ")].join("\t")
+  end
 end"#;
 
+/// One entry's failure: brew's exit status (0 when the reason came from a row) and why.
+type EntryFailure = (i32, String);
+
+/// The failure of an entry the script printed no row for.
+const NO_BATCH_ROW: &str = "brew ruby gave no answer for this entry";
+
+/// One result per entry `0..count` of a keyed batch script: the value of its
+/// `OK <i> <value>` row, or why it has none. Rows are matched by index, never
+/// by position; a line that is not a row for an index below `count` is ignored.
+pub(crate) fn parse_indexed_rows(stdout: &str, count: usize) -> Vec<Result<String, String>> {
+    let mut rows: Vec<Vec<Result<String, String>>> = vec![Vec::new(); count];
+    for line in stdout.lines() {
+        // Not trimmed first: an empty value is a trailing tab.
+        let fields: Vec<&str> = line.split('\t').collect();
+        let (Some(tag @ ("OK" | "ERR")), Some(index)) = (fields.first().copied(), fields.get(1))
+        else {
+            continue;
+        };
+        let Ok(i) = index.parse::<usize>() else {
+            continue;
+        };
+        if i >= count {
+            continue;
+        }
+        rows[i].push(match (tag, &fields[2..]) {
+            ("OK", [value]) => Ok(value.trim().to_string()),
+            ("ERR", [class, message @ ..]) if !message.is_empty() => {
+                let message = message.join(" ");
+                let message = message.trim();
+                Err(if message.is_empty() {
+                    class.trim().to_string()
+                } else {
+                    message.to_string()
+                })
+            }
+            _ => Err(format!("unparseable brew ruby row: {}", line.trim())),
+        });
+    }
+    rows.into_iter()
+        .map(|mut found| match found.len() {
+            0 => Err(NO_BATCH_ROW.to_string()),
+            1 => found.remove(0),
+            _ => Err("brew ruby answered this entry more than once".to_string()),
+        })
+        .collect()
+}
+
+/// A brew error as an entry failure: brew's exit status and message, else status 1.
+fn entry_failure(e: Error) -> EntryFailure {
+    match e {
+        Error::Brew { status, message } => (status, message),
+        other => (1, other.to_string()),
+    }
+}
+
+/// `parse_indexed_rows` of a finished run. Rows are used whatever the exit
+/// status; when the script failed, an entry with no row gets brew's status and
+/// failure text (`brew_fail`) instead of `NO_BATCH_ROW`.
+fn indexed_answers(output: &Output, count: usize) -> Vec<Result<String, EntryFailure>> {
+    let failure = (!output.status.success()).then(|| entry_failure(brew_fail(output)));
+    parse_indexed_rows(&String::from_utf8_lossy(&output.stdout), count)
+        .into_iter()
+        .map(|answer| match answer {
+            Err(text) if text == NO_BATCH_ROW => Err(failure.clone().unwrap_or((0, text))),
+            other => other.map_err(|text| (0, text)),
+        })
+        .collect()
+}
+
 /// Runs under `brew ruby -e`: ARGV holds `url tag` pairs (an empty tag means
-/// none), and each prints brew's `Version.detect` of it, empty when brew
-/// cannot tell. The strings arrive as arguments, never as Ruby source.
-const DETECT_VERSIONS_RUBY: &str = r#"ARGV.each_slice(2) { |url, tag| puts Version.detect(url, **(tag.empty? ? {} : { tag: tag })).to_s }"#;
+/// none); each prints `OK <i> <version>` (empty when brew cannot tell) or
+/// `ERR <i> <class> <message>`, `i` counting the pairs from 0. The strings
+/// arrive as arguments, never as Ruby source.
+const DETECT_VERSIONS_RUBY: &str = r#"ARGV.each_slice(2).with_index do |(url, tag), i|
+  begin
+    puts ["OK", i, Version.detect(url, **(tag.empty? ? {} : { tag: tag })).to_s.tr("\t", " ")].join("\t")
+  rescue StandardError, ScriptError => e
+    puts ["ERR", i, e.class.to_s.tr("\t", " "), e.message.lines.first.to_s.strip.tr("\t", " ")].join("\t")
+  end
+end"#;
 
 /// Runs under `brew ruby -e`: prints every `<codename> <version>` pair brew
 /// knows, then `HOST <codename> <arch>` for this machine and `LANG` with the
@@ -378,13 +461,12 @@ pub struct ProcessBrew {
     cli: Mutex<Vec<String>>,
     /// `compare_versions` answers for this run, keyed by `(kind, a, b)`.
     orderings: Mutex<HashMap<OrderKey, Ordering>>,
-    /// Pairs whose batch failed, with the failure: a broken `brew ruby` costs
-    /// one spawn per run, not one per package.
-    ordering_failures: Mutex<HashMap<OrderKey, (i32, String)>>,
+    /// Pairs brew could not answer, with why; a pair is asked once per run.
+    ordering_failures: Mutex<HashMap<OrderKey, EntryFailure>>,
     /// `detect_versions` answers for this run.
     detected: Mutex<HashMap<VersionSource, Option<String>>>,
-    /// Sources whose batch failed, with the failure.
-    detect_failures: Mutex<HashMap<VersionSource, (i32, String)>>,
+    /// Sources brew could not answer, with why; a source is asked once per run.
+    detect_failures: Mutex<HashMap<VersionSource, EntryFailure>>,
     /// `host_platform`, asked once: the host never changes during a run.
     host: std::cell::OnceCell<Option<HostPlatform>>,
     /// `BY_NAME_RUBY` answers, failures included, keyed by `(kind, name)`.
@@ -433,46 +515,39 @@ impl Sink {
 }
 
 impl ProcessBrew {
-    /// One `brew ruby` spawn for a batch; `count` answers or an error.
-    fn ask_orderings(&self, args: &[String], count: usize) -> Result<Vec<Ordering>, Error> {
-        let output = self.run(args)?;
-        if !output.status.success() {
-            return Err(brew_fail(&output));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        stdout
-            .lines()
-            .map(|l| match l.trim() {
-                "-1" => Some(Ordering::Less),
-                "0" => Some(Ordering::Equal),
-                "1" => Some(Ordering::Greater),
-                _ => None,
+    /// One `brew ruby` spawn for a batch: one result per asked pair.
+    fn ask_orderings(&self, args: &[String], count: usize) -> Vec<Result<Ordering, EntryFailure>> {
+        let output = match self.run(args) {
+            Ok(output) => output,
+            Err(e) => return vec![Err(entry_failure(e)); count],
+        };
+        indexed_answers(&output, count)
+            .into_iter()
+            .map(|answer| match answer?.as_str() {
+                "-1" => Ok(Ordering::Less),
+                "0" => Ok(Ordering::Equal),
+                "1" => Ok(Ordering::Greater),
+                "" => Err((0, "brew could not order these versions".to_string())),
+                other => Err((0, format!("unparseable version comparison: {other}"))),
             })
-            .collect::<Option<_>>()
-            .filter(|a: &Vec<Ordering>| a.len() == count)
-            .ok_or_else(|| Error::Brew {
-                status: 0,
-                message: format!("unparseable version comparison output: {}", stdout.trim()),
-            })
+            .collect()
     }
 
-    fn ask_versions(&self, args: &[String], count: usize) -> Result<Vec<Option<String>>, Error> {
-        let output = self.run(args)?;
-        if !output.status.success() {
-            return Err(brew_fail(&output));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let answers: Vec<Option<String>> = stdout
-            .lines()
-            .map(|l| Some(l.trim()).filter(|v| !v.is_empty()).map(String::from))
-            .collect();
-        if answers.len() != count {
-            return Err(Error::Brew {
-                status: 0,
-                message: format!("unparseable version detection output: {}", stdout.trim()),
-            });
-        }
-        Ok(answers)
+    /// One `brew ruby` spawn for a batch: one result per asked source; an
+    /// empty version is `None`.
+    fn ask_versions(
+        &self,
+        args: &[String],
+        count: usize,
+    ) -> Vec<Result<Option<String>, EntryFailure>> {
+        let output = match self.run(args) {
+            Ok(output) => output,
+            Err(e) => return vec![Err(entry_failure(e)); count],
+        };
+        indexed_answers(&output, count)
+            .into_iter()
+            .map(|answer| answer.map(|v| Some(v).filter(|v| !v.is_empty())))
+            .collect()
     }
 
     pub fn new(bin: PathBuf) -> Self {
@@ -569,6 +644,13 @@ pub struct MockBrew {
     pub orderings: BTreeMap<(String, String), Ordering>,
     /// Makes every `compare_versions` call fail with this message.
     pub compare_error: Option<String>,
+    /// Pairs `(installed, other)` brew cannot answer, with its text. A
+    /// `compare_versions` call that holds one fails with it; the call's other
+    /// pairs are remembered, as `ProcessBrew` remembers them.
+    pub failing_pairs: BTreeMap<(String, String), String>,
+    /// Sources `(url, tag)` brew cannot answer, with its text; as
+    /// `failing_pairs`.
+    pub failing_sources: BTreeMap<(String, Option<String>), String>,
     /// What `host_platform` reports; `None` means the host is unknown.
     pub host: Option<HostPlatform>,
     /// What `cask_languages` reports per installed cask token.
@@ -637,6 +719,8 @@ impl Default for MockBrew {
             kegs: BTreeMap::new(),
             orderings: BTreeMap::new(),
             compare_error: None,
+            failing_pairs: BTreeMap::new(),
+            failing_sources: BTreeMap::new(),
             host: None,
             cask_languages: BTreeMap::new(),
             cli_languages: Vec::new(),
@@ -858,6 +942,22 @@ impl Brew for ProcessBrew {
 
     fn compare_versions(&self, pairs: &[VersionPair]) -> Result<Vec<Ordering>, Error> {
         let key = |(kind, a, b): &VersionPair| (kind_tag(*kind), a.clone(), b.clone());
+        let first_failure = || {
+            let failures = self
+                .ordering_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pairs
+                .iter()
+                .find_map(|p| failures.get(&key(p)))
+                .map(|(status, message)| Error::Brew {
+                    status: *status,
+                    message: message.clone(),
+                })
+        };
+        if let Some(e) = first_failure() {
+            return Err(e);
+        }
         let mut asking: Vec<&VersionPair> = Vec::new();
         {
             let memo = self.orderings.lock().unwrap_or_else(|e| e.into_inner());
@@ -865,18 +965,6 @@ impl Brew for ProcessBrew {
                 if !memo.contains_key(&key(pair)) && !asking.iter().any(|q| key(q) == key(pair)) {
                     asking.push(pair);
                 }
-            }
-        }
-        {
-            let failures = self
-                .ordering_failures
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some((status, message)) = pairs.iter().find_map(|p| failures.get(&key(p))) {
-                return Err(Error::Brew {
-                    status: *status,
-                    message: message.clone(),
-                });
             }
         }
         if !asking.is_empty() {
@@ -889,27 +977,25 @@ impl Brew for ProcessBrew {
             for (kind, a, b) in &asking {
                 args.extend([kind_tag(*kind).to_string(), a.clone(), b.clone()]);
             }
-            let answers = match self.ask_orderings(&args, asking.len()) {
-                Ok(answers) => answers,
-                Err(e) => {
-                    let (status, message) = match &e {
-                        Error::Brew { status, message } => (*status, message.clone()),
-                        other => (1, other.to_string()),
-                    };
-                    let mut failures = self
-                        .ordering_failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    for pair in &asking {
-                        failures.insert(key(pair), (status, message.clone()));
-                    }
-                    return Err(e);
-                }
-            };
+            let answers = self.ask_orderings(&args, asking.len());
             let mut memo = self.orderings.lock().unwrap_or_else(|e| e.into_inner());
+            let mut failures = self
+                .ordering_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for (pair, answer) in asking.iter().zip(answers) {
-                memo.insert(key(pair), answer);
+                match answer {
+                    Ok(order) => {
+                        memo.insert(key(pair), order);
+                    }
+                    Err(failure) => {
+                        failures.insert(key(pair), failure);
+                    }
+                }
             }
+        }
+        if let Some(e) = first_failure() {
+            return Err(e);
         }
         let memo = self.orderings.lock().unwrap_or_else(|e| e.into_inner());
         Ok(pairs.iter().map(|p| memo[&key(p)]).collect())
@@ -917,6 +1003,22 @@ impl Brew for ProcessBrew {
 
     fn detect_versions(&self, sources: &[VersionSource]) -> Result<Vec<Option<String>>, Error> {
         let askable = |s: &VersionSource| !s.url.contains("#{");
+        let first_failure = || {
+            let failures = self
+                .detect_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            sources
+                .iter()
+                .find_map(|s| failures.get(s))
+                .map(|(status, message)| Error::Brew {
+                    status: *status,
+                    message: message.clone(),
+                })
+        };
+        if let Some(e) = first_failure() {
+            return Err(e);
+        }
         let mut asking: Vec<&VersionSource> = Vec::new();
         {
             let memo = self.detected.lock().unwrap_or_else(|e| e.into_inner());
@@ -924,18 +1026,6 @@ impl Brew for ProcessBrew {
                 if !memo.contains_key(s) && !asking.contains(&s) {
                     asking.push(s);
                 }
-            }
-        }
-        {
-            let failures = self
-                .detect_failures
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some((status, message)) = sources.iter().find_map(|s| failures.get(s)) {
-                return Err(Error::Brew {
-                    status: *status,
-                    message: message.clone(),
-                });
             }
         }
         if !asking.is_empty() {
@@ -948,28 +1038,25 @@ impl Brew for ProcessBrew {
             for s in &asking {
                 args.extend([s.url.clone(), s.tag.clone().unwrap_or_default()]);
             }
-            match self.ask_versions(&args, asking.len()) {
-                Ok(answers) => {
-                    let mut memo = self.detected.lock().unwrap_or_else(|e| e.into_inner());
-                    for (s, answer) in asking.iter().zip(answers) {
-                        memo.insert((*s).clone(), answer);
+            let answers = self.ask_versions(&args, asking.len());
+            let mut memo = self.detected.lock().unwrap_or_else(|e| e.into_inner());
+            let mut failures = self
+                .detect_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (s, answer) in asking.iter().zip(answers) {
+                match answer {
+                    Ok(version) => {
+                        memo.insert((*s).clone(), version);
                     }
-                }
-                Err(e) => {
-                    let (status, message) = match &e {
-                        Error::Brew { status, message } => (*status, message.clone()),
-                        other => (1, other.to_string()),
-                    };
-                    let mut failures = self
-                        .detect_failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    for s in &asking {
-                        failures.insert((*s).clone(), (status, message.clone()));
+                    Err(failure) => {
+                        failures.insert((*s).clone(), failure);
                     }
-                    return Err(e);
                 }
             }
+        }
+        if let Some(e) = first_failure() {
+            return Err(e);
         }
         let memo = self.detected.lock().unwrap_or_else(|e| e.into_inner());
         Ok(sources
@@ -1509,6 +1596,16 @@ impl Brew for MockBrew {
             }
             seen.extend(new.into_iter().cloned());
         }
+        drop(seen);
+        if let Some(message) = sources
+            .iter()
+            .find_map(|s| self.failing_sources.get(&(s.url.clone(), s.tag.clone())))
+        {
+            return Err(Error::Brew {
+                status: 0,
+                message: message.clone(),
+            });
+        }
         Ok(sources
             .iter()
             .map(|s| {
@@ -1542,6 +1639,15 @@ impl Brew for MockBrew {
         if let Some(message) = &self.compare_error {
             return Err(Error::Brew {
                 status: 1,
+                message: message.clone(),
+            });
+        }
+        if let Some(message) = pairs
+            .iter()
+            .find_map(|(_, a, b)| self.failing_pairs.get(&(a.clone(), b.clone())))
+        {
+            return Err(Error::Brew {
+                status: 0,
                 message: message.clone(),
             });
         }
@@ -3351,10 +3457,199 @@ mod tests {
         (script, log)
     }
 
+    /// A fake brew for a keyed batch script: logs its argv, then answers the
+    /// entries after `--` (`step` arguments each) with `OK <i> <second argument>`.
+    /// A second argument of `crash` kills the script there (stderr `boom`, exit 3);
+    /// `raise` prints `ERR <i> ArgumentError Version must not be empty`.
+    fn fake_rows_brew(tmp: &Path, step: usize) -> (ProcessBrew, PathBuf) {
+        let log = tmp.join("argv");
+        let script = tmp.join("brew");
+        crate::test_util::write_executable(
+            &script,
+            format!(
+                r#"#!/bin/sh
+echo "$@" >> {log}
+shift 4
+i=0
+while [ $# -gt 0 ]; do
+  case "$2" in
+    crash) echo "boom" >&2; exit 3 ;;
+    raise) printf 'ERR\t%s\tArgumentError\tVersion must not be empty\n' "$i" ;;
+    *) printf 'OK\t%s\t%s\n' "$i" "$2" ;;
+  esac
+  shift {step}
+  i=$((i + 1))
+done
+"#,
+                log = log.display()
+            ),
+        );
+        (ProcessBrew::new(script), log)
+    }
+
+    fn spawns(log: &Path) -> usize {
+        std::fs::read_to_string(log)
+            .expect("log")
+            .matches("ruby -e")
+            .count()
+    }
+
+    fn pair(a: &str, b: &str) -> VersionPair {
+        (PkgKind::Formula, a.to_string(), b.to_string())
+    }
+
+    fn brew_err_message(r: Result<Vec<Ordering>, Error>) -> String {
+        match r {
+            Err(Error::Brew { message, .. }) => message,
+            other => panic!("want Error::Brew, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_indexed_rows_matches_rows_by_index_not_position() {
+        assert_eq!(
+            parse_indexed_rows("junk\nOK\t1\t-1\nOK\t0\t1\n", 3),
+            vec![
+                Ok("1".to_string()),
+                Ok("-1".to_string()),
+                Err("brew ruby gave no answer for this entry".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_indexed_rows_fails_a_doubled_entry_and_reads_err_rows() {
+        let stdout = "OK\t0\t1\nERR\t0\tArgumentError\tx\nERR\t1\tArgumentError\tVersion must\tnot be empty\nOK\t7\t1\nOK\tx\t1\n";
+        assert_eq!(
+            parse_indexed_rows(stdout, 2),
+            vec![
+                Err("brew ruby answered this entry more than once".to_string()),
+                Err("Version must not be empty".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_indexed_rows_keeps_an_empty_value_and_rejects_a_malformed_row() {
+        assert_eq!(
+            parse_indexed_rows("OK\t0\t\nOK\t1\nERR\t2\tArgumentError\n", 3),
+            vec![
+                Ok(String::new()),
+                Err("unparseable brew ruby row: OK\t1".to_string()),
+                Err("unparseable brew ruby row: ERR\t2\tArgumentError".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn indexed_answers_keep_printed_rows_when_the_script_fails() {
+        assert_eq!(
+            indexed_answers(&output_of(1, "OK\t0\t1\n", "Error: boom\nmore\n"), 2),
+            vec![
+                Ok("1".to_string()),
+                Err((1, "Error: boom\nmore".to_string()))
+            ]
+        );
+        assert_eq!(
+            indexed_answers(&output_of(0, "OK\t0\t1\n", ""), 2)[1],
+            Err((0, "brew ruby gave no answer for this entry".to_string()))
+        );
+    }
+
+    #[test]
+    fn compare_script_rescues_each_entry_and_keys_its_rows() {
+        for want in [
+            "each_slice(3).with_index",
+            "rescue StandardError, ScriptError => e",
+            r#"puts ["OK", i, order].join("\t")"#,
+        ] {
+            assert!(COMPARE_VERSIONS_RUBY.contains(want), "missing {want}");
+        }
+    }
+
+    #[test]
+    fn compare_versions_keeps_rows_printed_before_the_script_died() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_rows_brew(tmp.path(), 3);
+        let err = brew_err_message(brew.compare_versions(&[
+            pair("1", "a"),
+            pair("crash", "b"),
+            pair("-1", "c"),
+        ]));
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(
+            brew.compare_versions(&[pair("1", "a")]).expect("kept"),
+            vec![Ordering::Greater]
+        );
+        let err = brew_err_message(brew.compare_versions(&[pair("-1", "c")]));
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(spawns(&log), 1);
+    }
+
+    #[test]
+    fn compare_versions_fails_only_the_pair_brew_raised_for() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_rows_brew(tmp.path(), 3);
+        let want = "Version must not be empty";
+        let err = brew_err_message(brew.compare_versions(&[
+            pair("1", "a"),
+            pair("raise", "b"),
+            pair("-1", "c"),
+        ]));
+        assert_eq!(err, want);
+        assert_eq!(
+            brew.compare_versions(&[pair("1", "a")]).expect("first"),
+            vec![Ordering::Greater]
+        );
+        assert_eq!(
+            brew.compare_versions(&[pair("-1", "c")]).expect("last"),
+            vec![Ordering::Less]
+        );
+        assert_eq!(
+            brew_err_message(brew.compare_versions(&[pair("raise", "b")])),
+            want
+        );
+        assert_eq!(spawns(&log), 1);
+    }
+
+    #[test]
+    fn compare_versions_fails_only_the_pair_with_an_unusable_answer() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_rows_brew(tmp.path(), 3);
+        let err = brew_err_message(brew.compare_versions(&[
+            pair("0", "a"),
+            pair("banana", "b"),
+            pair("", "c"),
+        ]));
+        assert_eq!(err, "unparseable version comparison: banana");
+        assert_eq!(
+            brew.compare_versions(&[pair("0", "a")]).expect("equal"),
+            vec![Ordering::Equal]
+        );
+        assert_eq!(
+            brew_err_message(brew.compare_versions(&[pair("", "c")])),
+            "brew could not order these versions"
+        );
+        assert_eq!(spawns(&log), 1);
+    }
+
+    #[test]
+    fn compare_versions_asks_a_pair_named_twice_once() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_rows_brew(tmp.path(), 3);
+        assert_eq!(
+            brew.compare_versions(&[pair("1", "a"), pair("1", "a")])
+                .expect("twice"),
+            vec![Ordering::Greater, Ordering::Greater]
+        );
+        let argv = std::fs::read_to_string(log).expect("log");
+        assert!(argv.trim_end().ends_with("-- formula 1 a"), "{argv}");
+    }
+
     #[test]
     fn compare_versions_batches_one_call_passes_argv_and_memoizes() {
         let tmp = tempfile::tempdir().expect("tmp");
-        let (script, log) = compare_script(tmp.path(), "1\\n-1\\n", 0);
+        let (script, log) = compare_script(tmp.path(), "OK\\t0\\t1\\nOK\\t1\\t-1\\n", 0);
         let brew = ProcessBrew::new(script);
         let pairs = [
             (PkgKind::Formula, "3.6.5".to_string(), "3.5.9".to_string()),
@@ -3377,6 +3672,13 @@ mod tests {
         );
     }
 
+    fn detect_err_message(r: Result<Vec<Option<String>>, Error>) -> String {
+        match r {
+            Err(Error::Brew { message, .. }) => message,
+            other => panic!("want Error::Brew, got {other:?}"),
+        }
+    }
+
     fn source(url: &str, tag: Option<&str>) -> VersionSource {
         VersionSource {
             url: url.to_string(),
@@ -3387,7 +3689,8 @@ mod tests {
     #[test]
     fn detect_versions_batches_one_call_passes_argv_and_memoizes() {
         let tmp = tempfile::tempdir().expect("tmp");
-        let (script, log) = compare_script(tmp.path(), "19\n\n1.2.3\n", 0);
+        let (script, log) =
+            compare_script(tmp.path(), "OK\\t0\\t19\\nOK\\t1\\t\\nOK\\t2\\t1.2.3\\n", 0);
         let brew = ProcessBrew::new(script);
         let sources = [
             source("https://x.test/sf_19.tar.gz", None),
@@ -3433,8 +3736,14 @@ mod tests {
     }
 
     #[test]
-    fn detect_versions_errors_on_failure_or_wrong_line_count() {
-        for (stdout, status) in [("", 1), ("1\n", 1), ("1\n", 0), ("1\n2\n3\n", 0)] {
+    fn detect_versions_errors_when_a_source_has_no_single_row() {
+        for (stdout, status) in [
+            ("", 1),
+            ("OK\\t0\\t1\\n", 1),
+            ("OK\\t0\\t1\\n", 0),
+            ("OK\\t0\\t1\\nOK\\t0\\t2\\nOK\\t1\\t3\\n", 0),
+            ("1\\n2\\n", 0),
+        ] {
             let tmp = tempfile::tempdir().expect("tmp");
             let (script, _) = compare_script(tmp.path(), stdout, status);
             let brew = ProcessBrew::new(script);
@@ -3447,6 +3756,54 @@ mod tests {
                 "{stdout:?} exit {status} must not parse"
             );
         }
+    }
+
+    #[test]
+    fn detect_script_rescues_each_entry_and_keys_its_rows() {
+        for needle in [
+            "each_slice(2).with_index",
+            "rescue StandardError, ScriptError => e",
+            "Version.detect(url, **(tag.empty? ? {} : { tag: tag }))",
+        ] {
+            assert!(DETECT_VERSIONS_RUBY.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn detect_versions_keeps_rows_printed_before_the_script_died() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_rows_brew(tmp.path(), 2);
+        let a = source("https://x.test/a", Some("1.2"));
+        let b = source("https://x.test/b", Some("crash"));
+        let c = source("https://x.test/c", Some("3.4"));
+        let err = detect_err_message(brew.detect_versions(&[a.clone(), b, c.clone()]));
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(
+            brew.detect_versions(&[a]).expect("kept"),
+            vec![Some("1.2".to_string())]
+        );
+        let err = detect_err_message(brew.detect_versions(&[c]));
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(spawns(&log), 1);
+    }
+
+    #[test]
+    fn detect_versions_fails_only_the_source_brew_raised_for() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_rows_brew(tmp.path(), 2);
+        let want = "Version must not be empty";
+        let a = source("https://x.test/a", Some("1.2"));
+        let b = source("https://x.test/b", Some("raise"));
+        let c = source("https://x.test/c", None);
+        let err = detect_err_message(brew.detect_versions(&[a.clone(), b.clone(), c.clone()]));
+        assert_eq!(err, want);
+        assert_eq!(
+            brew.detect_versions(&[a]).expect("a"),
+            vec![Some("1.2".to_string())]
+        );
+        assert_eq!(brew.detect_versions(&[c]).expect("c"), vec![None]);
+        assert_eq!(detect_err_message(brew.detect_versions(&[b])), want);
+        assert_eq!(spawns(&log), 1);
     }
 
     #[test]
@@ -3512,8 +3869,29 @@ mod tests {
     }
 
     #[test]
+    fn batch_asks_give_every_entry_the_failure_when_brew_cannot_spawn() {
+        let brew = ProcessBrew::new(PathBuf::from("/nonexistent/brew"));
+        let pairs = [
+            (PkgKind::Formula, "1.0".to_string(), "2.0".to_string()),
+            (PkgKind::Formula, "1.0_1".to_string(), "1.0".to_string()),
+        ];
+        let orderings = brew.ask_orderings(&["ruby".to_string()], pairs.len());
+        assert_eq!(orderings.len(), 2);
+        assert!(orderings.iter().all(|r| r.is_err()), "{orderings:?}");
+        let versions = brew.ask_versions(&["ruby".to_string()], 3);
+        assert_eq!(versions.len(), 3);
+        assert!(versions.iter().all(|r| r.is_err()), "{versions:?}");
+    }
+
+    #[test]
     fn compare_versions_errors_on_failure_or_unparseable_output() {
-        for (stdout, status) in [("", 1), ("1\\n", 0), ("banana\\nx\\n", 0), ("1\\n2\\n", 0)] {
+        for (stdout, status) in [
+            ("", 1),
+            ("OK\\t0\\t1\\n", 0),
+            ("OK\\t0\\tbanana\\nOK\\t1\\t1\\n", 0),
+            ("OK\\t0\\t1\\nOK\\t1\\t2\\n", 0),
+            ("1\\n-1\\n", 0),
+        ] {
             let tmp = tempfile::tempdir().expect("tmp");
             let (script, _) = compare_script(tmp.path(), stdout, status);
             let brew = ProcessBrew::new(script);
@@ -4705,6 +5083,50 @@ esac
             Err("Error: nope".to_string())
         );
         assert!(failing.tap_info().expect("taps").is_empty());
+    }
+
+    #[test]
+    fn mock_compare_fails_only_calls_that_hold_a_failing_pair() {
+        let mut brew = MockBrew::new();
+        brew.failing_pairs.insert(
+            ("3.6.5".into(), "3.5.9".into()),
+            "Version must not be empty".into(),
+        );
+        brew.orderings
+            .insert(("1.0.0".into(), "1.1.0".into()), Ordering::Less);
+        let both = [
+            (PkgKind::Formula, "1.0.0".to_string(), "1.1.0".to_string()),
+            (PkgKind::Formula, "3.6.5".to_string(), "3.5.9".to_string()),
+        ];
+        match brew.compare_versions(&both) {
+            Err(Error::Brew { message, .. }) => assert_eq!(message, "Version must not be empty"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(brew.compare_versions(&both[..1]).unwrap(), [Ordering::Less]);
+    }
+
+    #[test]
+    fn mock_detect_fails_only_calls_that_hold_a_failing_source() {
+        let mut brew = MockBrew::new();
+        brew.failing_sources.insert(
+            ("https://x.test/b".into(), None),
+            "invalid %-encoding".into(),
+        );
+        brew.detections
+            .insert(("https://x.test/a".into(), None), "1.2".into());
+        let src = |u: &str| VersionSource {
+            url: u.to_string(),
+            tag: None,
+        };
+        let (a, b) = (src("https://x.test/a"), src("https://x.test/b"));
+        match brew.detect_versions(&[a.clone(), b]) {
+            Err(Error::Brew { message, .. }) => assert_eq!(message, "invalid %-encoding"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            brew.detect_versions(&[a]).unwrap(),
+            [Some("1.2".to_string())]
+        );
     }
 
     #[test]

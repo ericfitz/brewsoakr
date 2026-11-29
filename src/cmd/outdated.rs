@@ -16,17 +16,16 @@ use crate::snapshot::Snapshots;
 use std::io::Write;
 use std::path::Path;
 
-/// `name (installed) < cutoff`, or `name installed (source changed)` when both
-/// read the same version. A `:latest` cask has no version to order, and
+pub(super) const SOURCE_CHANGED_HEADER: &str =
+    "==> Source changed (same version; left installed; brewsoak reinstall <name> installs it)";
+
+/// `name (installed) < cutoff`. A `:latest` cask has no version to order, and
 /// is listed only because its cutoff definition (url or sha) differs from the
 /// installed one, so say that in brew's own `outdated --verbose` style
 /// (`Cask#outdated_info`: `token (latest) != latest`, without the colon).
 fn compare_line(name: &str, installed: &str, cmp: char, cutoff: &str) -> String {
     if crate::report::latest_redefined(Some(installed), Some(cutoff)) {
         return format!("{name} (latest) != latest (definition changed)");
-    }
-    if cmp == '<' && crate::report::source_changed(Some(installed), Some(cutoff)) {
-        return format!("{name} {installed} (source changed)");
     }
     format!("{name} ({installed}) {cmp} {cutoff}")
 }
@@ -63,6 +62,7 @@ pub fn outdated(
     let mut auto_updates = Vec::new();
     let mut pinned = Vec::new();
     let mut soaking = Vec::new();
+    let mut source_changed = Vec::new();
     let mut soaked = 0usize;
     let mut no_soak_names = Vec::new();
     prefetch_orderings(brew, git, snaps, cache, inv);
@@ -176,9 +176,21 @@ pub fn outdated(
             | DesiredAction::RefuseYanked
             | DesiredAction::RefuseDeprecated
             | DesiredAction::HoldUnordered => {
-                if let Some(why) = hold_why(view.action) {
+                if let (DesiredAction::HoldUnordered, Some(reason)) =
+                    (view.action, &view.order_error)
+                {
+                    held.push(format!(
+                        "{}: could not compare the installed version with the cutoff (brew: {reason})",
+                        pkg.name
+                    ));
+                } else if let Some(why) = hold_why(view.action) {
                     held.push(format!("{}: {why}", pkg.name));
                 }
+            }
+            DesiredAction::LeaveSourceChanged => {
+                let (installed_ver, _) = view_versions(&view);
+                source_changed.push(format!("{} {installed_ver}", pkg.name));
+                soaked += 1;
             }
             DesiredAction::LeaveAheadOfSoak => ahead.push(pkg.name.clone()),
             DesiredAction::LeaveNewerThanCutoff => {
@@ -234,6 +246,7 @@ pub fn outdated(
         "==> Soaking (installed is the newest soaked version)",
         &soaking,
     )?;
+    write_section(out, SOURCE_CHANGED_HEADER, &source_changed)?;
     write_section_always(out, "==> Ahead of soak", &ahead)?;
     write_section_always(
         out,
@@ -462,6 +475,7 @@ mod tests {
         .expect("outdated");
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("alpha"), "soaked listing still runs: {text}");
+        assert!(!text.contains("==> Source changed"), "{text}");
         assert!(
             text.contains(
                 "thing: tap local/tap has no HTTPS remote; not soakable. Use brew, or add it to NO_SOAK"
@@ -473,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn outdated_labels_a_same_version_change() {
+    fn outdated_lists_a_same_version_change_in_its_own_section() {
         let (mut brew, git) = local_tap_world();
         brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
         let mut out = Vec::new();
@@ -491,9 +505,10 @@ mod tests {
         )
         .expect("outdated");
         let text = String::from_utf8(out).expect("utf8");
+        assert!(section_lines(&text, OUTDATED_HEADER).is_empty(), "{text}");
         assert_eq!(
-            section_lines(&text, OUTDATED_HEADER),
-            ["alpha 1.1.0 (source changed)"],
+            section_lines(&text, SOURCE_CHANGED_HEADER),
+            ["alpha 1.1.0"],
             "{text}"
         );
         assert!(!text.contains("(1.1.0) < 1.1.0"), "{text}");
