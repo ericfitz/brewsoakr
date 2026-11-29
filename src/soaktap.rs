@@ -133,6 +133,7 @@ pub fn file_version(kind: PkgKind, rb: &[u8]) -> Option<String> {
 }
 
 /// A `file_version` as brew spells it: a cask's `:latest` is `latest`.
+/// A formula's version and any other cask version pass through unchanged.
 pub fn brew_version(kind: PkgKind, version: &str) -> &str {
     if kind == PkgKind::Cask && version == ":latest" {
         "latest"
@@ -684,6 +685,13 @@ pub fn maintain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brew_version_maps_only_a_cask_latest() {
+        assert_eq!(brew_version(PkgKind::Cask, ":latest"), "latest");
+        assert_eq!(brew_version(PkgKind::Formula, ":latest"), ":latest");
+        assert_eq!(brew_version(PkgKind::Cask, "1.0"), "1.0");
+    }
     use crate::brew::MockBrew;
     use crate::inventory::PkgClass;
     use std::fs;

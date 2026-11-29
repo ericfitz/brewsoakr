@@ -3275,9 +3275,8 @@ mod gate_tests {
         assert_eq!(brew.tokens.lock().expect("tokens").as_slice(), ["app"]);
     }
 
-    #[test]
-    fn changed_latest_cask_says_the_change_must_soak_for_either_spelling() {
-        for spelling in [":latest", "\"latest\""] {
+    fn latest_cask_hold_text(spelling: &str, brew_version: &str) -> (bool, String) {
+        {
             let latest_rb = |url: &str| {
                 format!("cask \"app\"\n  version {spelling}\n  sha256 :no_check\n  url \"{url}\"\n")
             };
@@ -3295,7 +3294,10 @@ mod gate_tests {
             git.insert_tree("tapcut", &["Casks/app.rb"]);
             git.insert_tree("taphead", &["Casks/app.rb"]);
             let mut by_name = BTreeMap::new();
-            by_name.insert("app".to_string(), Ok(answer(ACME, "latest", false, false)));
+            by_name.insert(
+                "app".to_string(),
+                Ok(answer(ACME, brew_version, false, false)),
+            );
             let brew = RecordBrew {
                 inner: MockBrew {
                     by_name,
@@ -3325,7 +3327,15 @@ mod gate_tests {
             )
             .expect("install");
             let text = String::from_utf8(out).expect("utf8");
-            assert!(r.refused, "{spelling}: {text}");
+            (r.refused, text)
+        }
+    }
+
+    #[test]
+    fn changed_latest_cask_says_the_change_must_soak_for_either_spelling() {
+        for spelling in [":latest", "\"latest\""] {
+            let (refused, text) = latest_cask_hold_text(spelling, "latest");
+            assert!(refused, "{spelling}: {text}");
             assert!(
                 text.contains(
                     "held app: brew's latest cask changed since the soaked cutoff; it installs once the change soaks"
@@ -3334,6 +3344,22 @@ mod gate_tests {
             );
             assert!(
                 !text.contains("not the soaked cutoff"),
+                "{spelling}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn changed_latest_cask_with_a_non_latest_brew_version_is_not_the_cutoff() {
+        for spelling in [":latest", "\"latest\""] {
+            let (refused, text) = latest_cask_hold_text(spelling, "2.0");
+            assert!(refused, "{spelling}: {text}");
+            assert!(
+                text.contains("held app: brew would install 2.0, which is not the soaked cutoff"),
+                "{spelling}: {text}"
+            );
+            assert!(
+                !text.contains("changed since the soaked cutoff"),
                 "{spelling}: {text}"
             );
         }
