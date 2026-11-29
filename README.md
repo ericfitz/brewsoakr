@@ -527,7 +527,8 @@ bare `upgrade`, as `brew upgrade` leaves them without `--greedy`; they are
 counted as `auto-updates N` and `outdated` lists them under their own
 heading. Name one (`brewsoak upgrade alt-tab`) to upgrade it anyway, or pass
 `--greedy` (or `--greedy-auto-updates`) to upgrade all of them to their
-soaked cutoff like any other cask. A `version :latest` cask is different:
+soaked cutoff like any other cask. A `version :latest` cask (or
+`version "latest"`, which brew treats the same) is different:
 its contents change without the cask changing, so brewsoak reinstalls one
 under `--greedy` / `--greedy-latest` only when its cutoff definition differs
 from the installed one, and otherwise leaves it with a note that the

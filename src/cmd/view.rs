@@ -1275,6 +1275,44 @@ mod tests {
     }
 
     #[test]
+    fn a_latest_string_cask_whose_url_changed_reinstalls() {
+        // Issue #34: `version "latest"` is `:latest` to brew. A changed url
+        // is a redefined :latest cask (InstallCutoff), not a same-version
+        // source change left installed.
+        let rb = |url: &str| {
+            format!(
+                "cask \"nightly\" do\n  version \"latest\"\n  sha256 :no_check\n  url \"{url}\"\nend\n"
+            )
+        };
+        let git = InMemoryGit::new();
+        git.insert_blob(
+            "caskcut",
+            "Casks/n/nightly.rb",
+            rb("https://example.com/new.dmg"),
+        );
+        git.insert_blob(
+            "caskhead",
+            "Casks/n/nightly.rb",
+            rb("https://example.com/new.dmg"),
+        );
+        let receipt = rb("https://example.com/old.dmg");
+        let view = resolve_view(
+            &MockBrew::new(),
+            &git,
+            &core_snaps(),
+            test_cache(),
+            "homebrew/cask",
+            "nightly",
+            PkgKind::Cask,
+            Some(&receipt),
+        )
+        .unwrap()
+        .expect("parseable");
+        assert!(view.latest, "a latest string is :latest");
+        assert_eq!(view.action, DesiredAction::InstallCutoff);
+    }
+
+    #[test]
     fn resolve_view_reads_latest_from_the_cutoff_cask() {
         let git = InMemoryGit::new();
         git.insert_blob(

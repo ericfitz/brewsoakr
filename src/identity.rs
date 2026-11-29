@@ -182,7 +182,8 @@ impl PkgIdentity {
         }
     }
 
-    /// A cask whose definition says `version :latest`: the artifact behind
+    /// A cask whose definition says `version :latest` (or `version "latest"`,
+    /// which `parse_cask` reads as `:latest`): the artifact behind
     /// it changes without the cask changing, so its contents cannot be soaked.
     pub fn is_latest_cask(&self) -> bool {
         matches!(self, Self::Cask(c) if c.version == ":latest")
@@ -307,8 +308,13 @@ pub fn cask_auto_updates(rb: &str, host: Option<&HostPlatform>) -> bool {
 /// apply to it are read; without one, those blocks stay opaque.
 pub fn parse_cask(rb: &str, host: Option<&HostPlatform>) -> Result<CaskIdentity, Error> {
     let lines = depth1_lines(rb, host);
-    let version = quoted_or_symbol_in(&lines, "version ")
+    let mut version = quoted_or_symbol_in(&lines, "version ")
         .ok_or_else(|| Error::Other("cask missing version".into()))?;
+    // brew's `Cask::DSL::Version#latest?` is `to_s == "latest"`: the string
+    // `version "latest"` is `version :latest` to brew (issue #34).
+    if version == "latest" {
+        version = ":latest".to_string();
+    }
     let sha256 = cask_sha256(&lines, host);
     let url = first_quoted_in(lines.iter().copied(), "url ");
     Ok(CaskIdentity {
@@ -1898,6 +1904,22 @@ end
         assert_eq!(id.version, ":latest");
         assert_eq!(id.sha256.as_deref(), Some(":no_check"));
         assert_eq!(id.url.as_deref(), Some("https://example.com/nightly.dmg"));
+    }
+
+    #[test]
+    fn parse_cask_reads_a_latest_string_as_latest() {
+        // brew's `Cask::DSL::Version#latest?` is `to_s == "latest"`, so
+        // `version "latest"` is the same as `version :latest` (issue #34).
+        let rb = "cask \"nightly\" do\n  version \"latest\"\n  sha256 :no_check\nend\n";
+        let id = parse_cask(rb, None).unwrap();
+        assert_eq!(id.version, ":latest");
+        assert!(PkgIdentity::Cask(id).is_latest_cask());
+        for other in ["latest-beta", "Latest", "1.0"] {
+            let rb = format!("cask \"nightly\" do\n  version \"{other}\"\nend\n");
+            let id = parse_cask(&rb, None).unwrap();
+            assert_eq!(id.version, other);
+            assert!(!PkgIdentity::Cask(id).is_latest_cask(), "{other}");
+        }
     }
 
     #[test]
