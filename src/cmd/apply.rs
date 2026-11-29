@@ -4625,7 +4625,10 @@ mod tests {
                     .any(|l| l.trim() == "alpha is already installed"),
                 "{text}"
             );
-            assert!(text.contains(ALPHA_SOURCE_NOTE), "{text}");
+            let source = text.find(ALPHA_SOURCE_NOTE).expect(&text);
+            let soaking = text.find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is the newest soaked version").expect(&text);
+            assert!(source < soaking, "{text}");
+            assert!(summary_has(&text, "soaking", "1"), "{text}");
             assert!(alpha_soak_commands(&brew).is_empty(), "{text}");
         }
 
@@ -4659,6 +4662,8 @@ mod tests {
                 "{text}"
             );
             assert!(summary_has(&text, "skipped", "0"), "{text}");
+            assert!(summary_has(&text, "soaking", "0"), "{text}");
+            assert!(!text.contains("soak window; installed"), "{text}");
             assert_eq!(
                 tap_file(tap.path(), "Formula/alpha.rb"),
                 Some(formula_rb("alpha", "1.1.0", "midsha").into_bytes()),
@@ -4682,6 +4687,8 @@ mod tests {
                 summary_has(&text, "reinstalled", "0") && summary_has(&text, "upgraded", "0"),
                 "{text}"
             );
+            assert!(summary_has(&text, "soaking", "0"), "{text}");
+            assert!(!text.contains("soak window; installed"), "{text}");
             assert_eq!(tree(tap.path()), before, "{text}");
         }
 

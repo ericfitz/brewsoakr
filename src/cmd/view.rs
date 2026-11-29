@@ -903,6 +903,29 @@ mod tests {
     }
 
     #[test]
+    fn newer_soaking_needs_a_leave_in_place_action() {
+        let mut view = cask_view("1.0", "1.0");
+        view.soaking = true;
+        let want = [
+            (DesiredAction::NoOpAlreadySoaked, true),
+            (DesiredAction::LeaveSourceChanged, true),
+            (DesiredAction::InstallCutoff, false),
+            (DesiredAction::LeaveAheadOfSoak, false),
+            (DesiredAction::LeaveNewerThanCutoff, false),
+            (DesiredAction::RefuseTooNew, false),
+            (DesiredAction::HoldUnordered, false),
+            (DesiredAction::LeaveAutoUpdates, false),
+        ];
+        for (action, expected) in want {
+            view.action = action;
+            assert_eq!(view.newer_soaking(), expected, "{action:?}");
+        }
+        view.action = DesiredAction::LeaveSourceChanged;
+        view.soaking = false;
+        assert!(!view.newer_soaking());
+    }
+
+    #[test]
     fn settle_order_leaves_a_same_version_change_and_nothing_else() {
         let brew = MockBrew::new();
         let mut view = cask_view("1.0", "1.0");

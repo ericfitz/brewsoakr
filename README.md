@@ -417,7 +417,11 @@ cask a new `url`, at the same version) is left as it is by `upgrade` and
 `install`, because brew itself ignores such a change. `outdated` lists it under
 `==> Source changed (same version; left installed; brewsoak reinstall <name>
 installs it)`, `info` shows `up to date (source changed; leave installed)`, and
-a bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
+a bare `upgrade` counts it as `already soaked`. When HEAD also has a newer
+version still inside the soak window, the package is counted as `soaking`
+instead and is also listed under `==> Soaking` in `outdated`, under
+`==> Still soaking` in `update`, and in `Still soaking` in `Notes` of a bare
+`upgrade`; `info` appends `; <version> soaking`. `upgrade <name>` prints one note
 saying so, and `install <name>` prints `<name> is already installed` before it.
 `brewsoak reinstall <name>` installs the soaked copy with `brew reinstall`. The
 package may stay listed afterward when its bottle was not rebuilt with the

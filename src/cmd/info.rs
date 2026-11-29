@@ -400,6 +400,38 @@ mod tests {
     }
 
     #[test]
+    fn info_shows_a_soaking_same_version_change_with_what_is_soaking() {
+        let (mut brew, git) = local_tap_world();
+        brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+        let cfg = cfg24();
+        let inv = inv_from(&brew, &cfg);
+        let snaps = core_snaps();
+        let run = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let mut out = Vec::new();
+            info(
+                &brew,
+                &git,
+                &snaps,
+                test_cache(),
+                &inv,
+                &cfg,
+                &names,
+                &[],
+                &mut out,
+            )
+            .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let named = run(&["alpha"]);
+        let want = "action: up to date (source changed; leave installed); 1.2.0 soaking";
+        assert!(named.lines().any(|l| l == want), "{named}");
+        let bare = run(&[]);
+        let want = "alpha  1.1.0  up to date (source changed; leave installed); 1.2.0 soaking";
+        assert!(bare.lines().any(|l| l == want), "{bare}");
+    }
+
+    #[test]
     fn info_says_a_moved_latest_cask_changed_definition() {
         let (brew, git, snaps) = crate::cmd::test_support::greedy_world();
         let cfg = cfg24();
