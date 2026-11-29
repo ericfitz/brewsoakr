@@ -1,4 +1,4 @@
-2026-08-31T11:25:16EDT  ~ efitz@macmini % brewsoak update
+2026-08-31T11:25:16EDT  ~ user@host % brewsoak update
 updating soak snapshots; soak window 24h
 fetching Homebrew/homebrew-core…
 fetching Homebrew/homebrew-cask…
@@ -8,7 +8,7 @@ cask cutoff: 1abb12eb (2026-08-30 15:10 UTC)
 cask head: e899f7c1
 no installed packages changed soak status
 snapshots refreshed
-2026-08-31T11:26:06EDT  ~ efitz@macmini % brewsoak upgrade
+2026-08-31T11:26:06EDT  ~ user@host % brewsoak upgrade
 fetching Homebrew/homebrew-core…
 fetching Homebrew/homebrew-cask…
 aws-c-auth 0.10.5 is already installed but outdated (so it will be upgraded).
@@ -63,8 +63,8 @@ aws-c-sdkutils
 🍺  /opt/homebrew/Cellar/aws-c-auth/1.0.0: 21 files, 418.7KB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/aws-c-auth/0.10.5... (19 files, 418.3KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-auth--0.10.5... (107.4KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-auth_bottle_manifest--0.10.5... (71.2KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-auth--0.10.5... (107.4KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-auth_bottle_manifest--0.10.5... (71.2KB)
 Warning: aws-c-cal 1.0.0 is already installed and up-to-date.
 To reinstall 1.0.0, run:
   brew reinstall aws-c-cal
@@ -95,8 +95,8 @@ aws-checksums
 🍺  /opt/homebrew/Cellar/aws-c-event-stream/1.0.0: 19 files, 206.2KB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/aws-c-event-stream/0.7.2... (17 files, 205.8KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-event-stream--0.7.2... (46.8KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-event-stream_bottle_manifest--0.7.2... (59KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-event-stream--0.7.2... (46.8KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-event-stream_bottle_manifest--0.7.2... (59KB)
 Warning: aws-c-http 1.0.0 is already installed and up-to-date.
 To reinstall 1.0.0, run:
   brew reinstall aws-c-http
@@ -116,8 +116,8 @@ aws-c-mqtt
 🍺  /opt/homebrew/Cellar/aws-c-mqtt/1.0.0: 22 files, 500.7KB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/aws-c-mqtt/0.16.2... (20 files, 500.3KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-mqtt--0.16.2... (145KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-mqtt_bottle_manifest--0.16.2... (64.8KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-mqtt--0.16.2... (145KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-mqtt_bottle_manifest--0.16.2... (64.8KB)
 aws-c-s3 0.13.7 is already installed but outdated (so it will be upgraded).
 ==> Downloading bottle manifests
 ✔︎ Bottle Manifest aws-c-s3 (1.0.0)
@@ -131,8 +131,8 @@ aws-c-s3
 🍺  /opt/homebrew/Cellar/aws-c-s3/1.0.0: 19 files, 431.8KB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/aws-c-s3/0.13.7... (18 files, 431.5KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-s3--0.13.7... (128.5KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/aws-c-s3_bottle_manifest--0.13.7... (83.7KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-s3--0.13.7... (128.5KB)
+Removing: /Users/user/Library/Caches/Homebrew/aws-c-s3_bottle_manifest--0.13.7... (83.7KB)
 Warning: aws-c-sdkutils 1.0.0 is already installed and up-to-date.
 To reinstall 1.0.0, run:
   brew reinstall aws-c-sdkutils
@@ -152,9 +152,9 @@ awscli
 🍺  /opt/homebrew/Cellar/awscli/2.36.34: 14,680 files, 161.6MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/awscli/2.36.31... (14,680 files, 161.5MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/awscli--2.36.31... (23.3MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/awscli_bottle_manifest--2.36.29... (164.7KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/awscli_bottle_manifest--2.36.31... (165.5KB)
+Removing: /Users/user/Library/Caches/Homebrew/awscli--2.36.31... (23.3MB)
+Removing: /Users/user/Library/Caches/Homebrew/awscli_bottle_manifest--2.36.29... (164.7KB)
+Removing: /Users/user/Library/Caches/Homebrew/awscli_bottle_manifest--2.36.31... (165.5KB)
 ==> Caveats
 zsh completions and functions have been installed to:
   /opt/homebrew/share/zsh/site-functions
@@ -175,8 +175,8 @@ cmake
 🍺  /opt/homebrew/Cellar/cmake/4.4.3: 4,159 files, 67.2MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/cmake/4.4.2... (4,159 files, 67.2MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/cmake--4.4.2... (19.8MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/cmake_bottle_manifest--4.4.2... (27.6KB)
+Removing: /Users/user/Library/Caches/Homebrew/cmake--4.4.2... (19.8MB)
+Removing: /Users/user/Library/Caches/Homebrew/cmake_bottle_manifest--4.4.2... (27.6KB)
 ==> Caveats
 Emacs Lisp files have been installed to:
   /opt/homebrew/share/emacs/site-lisp/cmake
@@ -196,8 +196,8 @@ cryptography
 🍺  /opt/homebrew/Cellar/cryptography/50.0.1: 248 files, 13.3MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/cryptography/50.0.0... (302 files, 13.9MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/cryptography--50.0.0... (3.8MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/cryptography_bottle_manifest--50.0.0... (41.9KB)
+Removing: /Users/user/Library/Caches/Homebrew/cryptography--50.0.0... (3.8MB)
+Removing: /Users/user/Library/Caches/Homebrew/cryptography_bottle_manifest--50.0.0... (41.9KB)
 git-lfs 3.7.1 is already installed but outdated (so it will be upgraded).
 ==> Downloading bottle manifests
 ✔︎ Bottle Manifest git-lfs (3.8.0)
@@ -211,8 +211,8 @@ git-lfs
 🍺  /opt/homebrew/Cellar/git-lfs/3.8.0: 82 files, 15.0MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/git-lfs/3.7.1... (82 files, 14MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/git-lfs--3.7.1... (5.1MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/git-lfs_bottle_manifest--3.7.1... (7.4KB)
+Removing: /Users/user/Library/Caches/Homebrew/git-lfs--3.7.1... (5.1MB)
+Removing: /Users/user/Library/Caches/Homebrew/git-lfs_bottle_manifest--3.7.1... (7.4KB)
 ==> Caveats
 zsh completions have been installed to:
   /opt/homebrew/share/zsh/site-functions
@@ -237,8 +237,8 @@ grype
 🍺  /opt/homebrew/Cellar/grype/0.118.0: 9 files, 83.3MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/grype/0.117.0... (9 files, 84.3MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/grype--0.117.0... (27.7MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/grype_bottle_manifest--0.117.0... (14.8KB)
+Removing: /Users/user/Library/Caches/Homebrew/grype--0.117.0... (27.7MB)
+Removing: /Users/user/Library/Caches/Homebrew/grype_bottle_manifest--0.117.0... (14.8KB)
 ==> Caveats
 zsh completions have been installed to:
   /opt/homebrew/share/zsh/site-functions
@@ -255,8 +255,8 @@ harfbuzz
 🍺  /opt/homebrew/Cellar/harfbuzz/14.4.0: 96 files, 13.5MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/harfbuzz/14.3.1... (96 files, 13.3MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/harfbuzz--14.3.1... (3.6MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/harfbuzz_bottle_manifest--14.3.1... (171.3KB)
+Removing: /Users/user/Library/Caches/Homebrew/harfbuzz--14.3.1... (3.6MB)
+Removing: /Users/user/Library/Caches/Homebrew/harfbuzz_bottle_manifest--14.3.1... (171.3KB)
 kubernetes-cli 1.36.4 is already installed but outdated (so it will be upgraded).
 ==> Downloading bottle manifests
 ✔︎ Bottle Manifest kubernetes-cli (1.37.0)
@@ -270,8 +270,8 @@ kubernetes-cli
 🍺  /opt/homebrew/Cellar/kubernetes-cli/1.37.0: 261 files, 64.2MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/kubernetes-cli/1.36.4... (261 files, 62.5MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/kubernetes-cli--1.36.4... (18.3MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/kubernetes-cli_bottle_manifest--1.36.4... (15.6KB)
+Removing: /Users/user/Library/Caches/Homebrew/kubernetes-cli--1.36.4... (18.3MB)
+Removing: /Users/user/Library/Caches/Homebrew/kubernetes-cli_bottle_manifest--1.36.4... (15.6KB)
 ==> Caveats
 zsh completions have been installed to:
   /opt/homebrew/share/zsh/site-functions
@@ -313,17 +313,17 @@ simdjson
 🍺  /opt/homebrew/Cellar/node/26.8.1: 2,077 files, 70.4MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/node/26.7.0... (2,077 files, 89.3MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/node--26.7.0... (21.7MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/node_bottle_manifest--26.7.0... (176.2KB)
+Removing: /Users/user/Library/Caches/Homebrew/node--26.7.0... (21.7MB)
+Removing: /Users/user/Library/Caches/Homebrew/node_bottle_manifest--26.7.0... (176.2KB)
 ==> Caveats
 ==> node
 Single Executable Application is disabled as it doesn't work with shared libnode.
 Temporal support is disabled as it doesn't work with shared ICU library.
 
 The following node executables are shadowed by other commands earlier in your PATH:
-  node (shadowed by /Users/efitz/.nvm/versions/node/v22.23.1/bin/node)
-  npm (shadowed by /Users/efitz/.nvm/versions/node/v22.23.1/bin/npm)
-  npx (shadowed by /Users/efitz/.nvm/versions/node/v22.23.1/bin/npx)
+  node (shadowed by /Users/user/.nvm/versions/node/v22.23.1/bin/node)
+  npm (shadowed by /Users/user/.nvm/versions/node/v22.23.1/bin/npm)
+  npx (shadowed by /Users/user/.nvm/versions/node/v22.23.1/bin/npx)
 Running these by name will not invoke the version provided by Homebrew.
 nss 3.127 is already installed but outdated (so it will be upgraded).
 ==> Downloading bottle manifests
@@ -338,12 +338,12 @@ nss
 🍺  /opt/homebrew/Cellar/nss/3.128: 210 files, 19.8MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/nss/3.127... (210 files, 19MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/nss--3.127... (6.1MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/nss_bottle_manifest--3.127... (33.7KB)
+Removing: /Users/user/Library/Caches/Homebrew/nss--3.127... (6.1MB)
+Removing: /Users/user/Library/Caches/Homebrew/nss_bottle_manifest--3.127... (33.7KB)
 ==> Caveats
 ==> nss
 The following nss executables are shadowed by other commands earlier in your PATH:
-  derdump (shadowed by /Users/efitz/Scripts/derdump)
+  mytool (shadowed by /Users/user/Scripts/mytool)
 Running these by name will not invoke the version provided by Homebrew.
 oci-cli 3.90.3 is already installed but outdated (so it will be upgraded).
 ==> Downloading bottle manifests
@@ -358,9 +358,9 @@ oci-cli
 🍺  /opt/homebrew/Cellar/oci-cli/3.91.0: 33,758 files, 339.5MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/oci-cli/3.90.3... (33,501 files, 335.2MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/oci-cli--3.90.3... (28.2MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/oci-cli_bottle_manifest--3.90.2... (116.8KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/oci-cli_bottle_manifest--3.90.3... (116.8KB)
+Removing: /Users/user/Library/Caches/Homebrew/oci-cli--3.90.3... (28.2MB)
+Removing: /Users/user/Library/Caches/Homebrew/oci-cli_bottle_manifest--3.90.2... (116.8KB)
+Removing: /Users/user/Library/Caches/Homebrew/oci-cli_bottle_manifest--3.90.3... (116.8KB)
 ==> Caveats
 zsh completions have been installed to:
   /opt/homebrew/share/zsh/site-functions
@@ -382,8 +382,8 @@ syft
 🍺  /opt/homebrew/Cellar/syft/1.51.1: 10 files, 80.6MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/syft/1.51.0... (10 files, 81.4MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/syft--1.51.0... (26.6MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/syft_bottle_manifest--1.51.0... (14.8KB)
+Removing: /Users/user/Library/Caches/Homebrew/syft--1.51.0... (26.6MB)
+Removing: /Users/user/Library/Caches/Homebrew/syft_bottle_manifest--1.51.0... (14.8KB)
 ==> Caveats
 zsh completions have been installed to:
   /opt/homebrew/share/zsh/site-functions
@@ -400,9 +400,9 @@ uv
 🍺  /opt/homebrew/Cellar/uv/0.12.7: 17 files, 44.4MB
 ==> Cleanup
 Removing: /opt/homebrew/Cellar/uv/0.12.6... (17 files, 45.7MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/uv--0.12.6... (19.1MB)
-Removing: /Users/efitz/Library/Caches/Homebrew/uv_bottle_manifest--0.12.5... (18.7KB)
-Removing: /Users/efitz/Library/Caches/Homebrew/uv_bottle_manifest--0.12.6... (19.1KB)
+Removing: /Users/user/Library/Caches/Homebrew/uv--0.12.6... (19.1MB)
+Removing: /Users/user/Library/Caches/Homebrew/uv_bottle_manifest--0.12.5... (18.7KB)
+Removing: /Users/user/Library/Caches/Homebrew/uv_bottle_manifest--0.12.6... (19.1KB)
 ==> Caveats
 zsh completions have been installed to:
   /opt/homebrew/share/zsh/site-functions
