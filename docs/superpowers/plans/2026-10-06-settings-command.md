@@ -88,7 +88,7 @@ Inputs the spec implies but does not spell out. Each has its pinning test in the
 - [ ] **Step 1: Create the branch and confirm the baseline gate**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 git checkout -b issue-1-settings-command 2>/dev/null || git checkout issue-1-settings-command
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test
 ```
@@ -158,7 +158,7 @@ mod tests {
 ```
 
 Run: `cargo build`
-Expected: builds; `Cargo.lock` now lists `toml_edit` under the `brewsoak` package's dependencies (check with `rg -n 'toml_edit' /Users/efitz/Projects/brewsoakr/Cargo.lock`; the `toml_edit` version stays `0.22.27`). Unused-import warnings are fine until Step 5 (clippy runs at the end of the task).
+Expected: builds; `Cargo.lock` now lists `toml_edit` under the `brewsoak` package's dependencies (check with `rg -n 'toml_edit' ~/Projects/brewsoakr/Cargo.lock`; the `toml_edit` version stays `0.22.27`). Unused-import warnings are fine until Step 5 (clippy runs at the end of the task).
 
 - [ ] **Step 3: Write the failing tests for `SOAK_HOURS`, `NO_SOAK` and the tap-only / empty-file placement**
 
@@ -930,7 +930,7 @@ Expected: all `settings::` tests pass. If `render_show_prints_entries_as_written
 - [ ] **Step 7: Done gate and commit**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 cargo fmt && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test
 git add Cargo.toml Cargo.lock src/settings.rs src/lib.rs
 git commit -m "feat(settings): format-preserving config edits on toml_edit
@@ -1463,7 +1463,7 @@ Expected: all pass, including `lib::tests::soak_hours_persists_on_soaked_command
 - [ ] **Step 5: Done gate and commit**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 cargo fmt && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test
 git add src/config.rs src/lib.rs
 git commit -m "feat(config): atomic config writes with backups; persist keeps comments
@@ -1869,7 +1869,7 @@ Expected: all pass. `settings_usage_matrix` line `["--verbose", "settings", "sho
 - [ ] **Step 3: Done gate and commit**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 cargo fmt && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test
 git add src/cli.rs
 git commit -m "feat(cli): parse brewsoak settings strictly; help text
@@ -2336,12 +2336,12 @@ valid TOML is refused, with the parse error, and left untouched.
 installed. `--soak-hours` is not accepted with `settings`.
 ````
 
-Check with `rg -n 'file-only|brewsoak settings' /Users/efitz/Projects/brewsoakr/README.md`: `file-only` has no matches; `brewsoak settings` appears in the new section.
+Check with `rg -n 'file-only|brewsoak settings' ~/Projects/brewsoakr/README.md`: `file-only` has no matches; `brewsoak settings` appears in the new section.
 
 - [ ] **Step 4: Done gate, manual smoke run, commit**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 cargo fmt && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test
 ```
 Expected: exit 0 at every stage.
@@ -2349,7 +2349,7 @@ Expected: exit 0 at every stage.
 Smoke run against a scratch `HOME` so the real config is untouched (`paths::home_dir` reads `$HOME`, `src/paths.rs:3-7`, and `config_file` is `$HOME/.config/brewsoak/config.toml`):
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 SCRATCH=$(mktemp -d)
 HOME="$SCRATCH" target/debug/brewsoak settings
 HOME="$SCRATCH" target/debug/brewsoak settings no-soak add WGet ericfitz/tap
@@ -2379,7 +2379,7 @@ Expected: commit succeeds.
 - [ ] **Step 5: Final gate on the whole branch**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr
+cd ~/Projects/brewsoakr
 git status --short
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test
 git log --oneline main..issue-1-settings-command

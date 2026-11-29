@@ -12,7 +12,7 @@
 
 ## Evidence: the staging tap is dead code
 
-Every reference to the staging-tap machinery in `src/` (from `rg -n 'tap_new_soaked|trust_soaked_tap|skip_tap_trust|tap_already_exists|trust_command_unavailable|NO_REQUIRE_TAP_TRUST' /Users/efitz/Projects/brewsoakr/src`, 2026-10-06, commit `85792ee`):
+Every reference to the staging-tap machinery in `src/` (from `rg -n 'tap_new_soaked|trust_soaked_tap|skip_tap_trust|tap_already_exists|trust_command_unavailable|NO_REQUIRE_TAP_TRUST' ~/Projects/brewsoakr/src`, 2026-10-06, commit `85792ee`):
 
 | Location | What | Production or test |
 |---|---|---|
@@ -86,7 +86,7 @@ Input classes and failure modes a person could hit after this change, with the t
 - [ ] **Step 1: Create the branch**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr && git switch -c issue-4-remove-staging-tap main
+cd ~/Projects/brewsoakr && git switch -c issue-4-remove-staging-tap main
 ```
 
 - [ ] **Step 2: Remove the trait method and let the compiler list the ripple (the "red" step for a deletion)**
@@ -109,7 +109,7 @@ to
     /// Capturing run for JSON (`info`, `outdated`, `tap-info`), `deps`, and `--cellar`.
 ```
 
-Run: `cd /Users/efitz/Projects/brewsoakr && cargo build --all-targets --keep-going 2>&1 | rg -n 'E0407|-->'`
+Run: `cd ~/Projects/brewsoakr && cargo build --all-targets --keep-going 2>&1 | rg -n 'E0407|-->'`
 Expected: `error[E0407]: method `tap_new_soaked` is not a member of trait `Brew`` four times in total: two in `src/brew.rs` (the `ProcessBrew` impl and the `MockBrew` impl) and two in `src/cmd.rs` (the two `FailDepsBrew` impls). The lib and the lib-test target compile as separate units, so without `--keep-going` the two files can show up on consecutive builds. If an error names any other file, or any error other than E0407 mentions `tap_new_soaked`, stop: that is a caller this plan did not find, and the issue's acceptance criterion (3) applies instead.
 
 - [ ] **Step 3: Delete the four implementations**
@@ -154,7 +154,7 @@ In `src/cmd.rs`, in **both** `impl Brew for FailDepsBrew` blocks (tests `deps_fa
             }
 ```
 
-Run: `cd /Users/efitz/Projects/brewsoakr && cargo build --all-targets 2>&1 | rg -n '^(error|warning)' `
+Run: `cd ~/Projects/brewsoakr && cargo build --all-targets 2>&1 | rg -n '^(error|warning)' `
 Expected: `cargo build --all-targets` compiles. There are no `#![deny(warnings)]` attributes, so dead-code *warnings* appear here for `trust_soaked_tap`, `trust_command_unavailable` and `tap_already_exists`; they become errors under the clippy gate. Step 4 removes them.
 
 - [ ] **Step 4: Delete the trust fallback, the `skip_tap_trust` cell, and the two helpers**
@@ -299,14 +299,14 @@ Add this test directly after `brewsoak_brew_env_turns_brew_colour_off`. It is a 
     }
 ```
 
-Then run `cd /Users/efitz/Projects/brewsoakr && cargo fmt` so rustfmt reflows the new block before the `cargo fmt --check` gate, and `cargo test --lib brewsoak_brew_env` (expected: 3 passed).
+Then run `cd ~/Projects/brewsoakr && cargo fmt` so rustfmt reflows the new block before the `cargo fmt --check` gate, and `cargo test --lib brewsoak_brew_env` (expected: 3 passed).
 
 - [ ] **Step 6: Confirm nothing is left and the kept rule is intact**
 
 Run:
 
 ```bash
-rg -n 'tap_new_soaked|trust_soaked_tap|skip_tap_trust|tap_already_exists|trust_command_unavailable|tap-new' /Users/efitz/Projects/brewsoakr/src /Users/efitz/Projects/brewsoakr/tests
+rg -n 'tap_new_soaked|trust_soaked_tap|skip_tap_trust|tap_already_exists|trust_command_unavailable|tap-new' ~/Projects/brewsoakr/src ~/Projects/brewsoakr/tests
 ```
 
 Expected: no output.
@@ -314,7 +314,7 @@ Expected: no output.
 Run:
 
 ```bash
-rg -n 'NO_REQUIRE_TAP_TRUST' /Users/efitz/Projects/brewsoakr/src
+rg -n 'NO_REQUIRE_TAP_TRUST' ~/Projects/brewsoakr/src
 ```
 
 Expected: exactly one line, inside `brewsoak_brew_env_never_disables_tap_trust`.
@@ -322,20 +322,20 @@ Expected: exactly one line, inside `brewsoak_brew_env_never_disables_tap_trust`.
 Run:
 
 ```bash
-rg -n 'STAGING_TAP|TapClass::Staging' /Users/efitz/Projects/brewsoakr/src
+rg -n 'STAGING_TAP|TapClass::Staging' ~/Projects/brewsoakr/src
 ```
 
 Expected: still present in `src/origin.rs` (the const), `src/taps.rs` (`classify` and `classify_follows_the_spec_table`), `src/inventory.rs:298`, and wherever `brew.rs` reads receipts. These are the kept rule; do not touch them.
 
 - [ ] **Step 7: Done gate**
 
-Run: `cd /Users/efitz/Projects/brewsoakr && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test`
+Run: `cd ~/Projects/brewsoakr && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test`
 Expected: fmt clean, clippy clean, build ok, `test result: ok. 367 passed` for the lib (367 lib baseline, minus `mock_tap_new_soaked_records_trust`, plus `brewsoak_brew_env_never_disables_tap_trust`) and `test result: ok. 1 passed` for `tests/quiet_golden.rs`; 368 total, unchanged from `main`. Paste the four `test result:` lines into the task report.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr && git add src/brew.rs src/cmd.rs && git commit -F - <<'EOF'
+cd ~/Projects/brewsoakr && git add src/brew.rs src/cmd.rs && git commit -F - <<'EOF'
 refactor: remove the unused brewsoakr/soaked staging tap code
 
 brew tap-new / brew trust brewsoakr/soaked and the skip_tap_trust
@@ -465,20 +465,20 @@ Leave the numbered steps as written.
 Run:
 
 ```bash
-rg -n 'tap-new|brew trust brewsoak|trusting its own' /Users/efitz/Projects/brewsoakr/AGENTS.md /Users/efitz/Projects/brewsoakr/README.md /Users/efitz/Projects/brewsoakr/docs/superpowers/specs
+rg -n 'tap-new|brew trust brewsoak|trusting its own' ~/Projects/brewsoakr/AGENTS.md ~/Projects/brewsoakr/README.md ~/Projects/brewsoakr/docs/superpowers/specs
 ```
 
 Expected: only the lines written in Steps 2-3 (the 2026-10-05 amended bullet and ruling sub-bullet, and the 2026-08-12 historical step 1 under its supersession note); AGENTS.md should produce no hit. Any other hit describes the tap as live and needs the same treatment.
 
 - [ ] **Step 5: Done gate**
 
-Run: `cd /Users/efitz/Projects/brewsoakr && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test`
+Run: `cd ~/Projects/brewsoakr && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test`
 Expected: unchanged from Task 1: fmt and clippy clean, `367 passed` lib, `1 passed` golden (368 total, same as `main`). Paste the `test result:` lines into the task report.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-cd /Users/efitz/Projects/brewsoakr && git add AGENTS.md docs/superpowers/specs/2026-10-05-tap-soak-and-no-soak-design.md docs/superpowers/specs/2026-08-12-brewsoakr-design.md && git commit -F - <<'EOF'
+cd ~/Projects/brewsoakr && git add AGENTS.md docs/superpowers/specs/2026-10-05-tap-soak-and-no-soak-design.md docs/superpowers/specs/2026-08-12-brewsoakr-design.md && git commit -F - <<'EOF'
 docs: brewsoak has no staging tap; brewsoakr/soaked is a leftover name
 
 Record the issue #4 ruling in the 2026-10-05 spec, mark the 2026-08-12
@@ -494,7 +494,7 @@ EOF
 
 ## Final step (orchestrator)
 
-- [ ] On `issue-4-remove-staging-tap`, run the done gate one more time and record its output: `cd /Users/efitz/Projects/brewsoakr && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test` (expected `367 passed` + `1 passed`).
+- [ ] On `issue-4-remove-staging-tap`, run the done gate one more time and record its output: `cd ~/Projects/brewsoakr && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test` (expected `367 passed` + `1 passed`).
 - [ ] `git log --oneline main..issue-4-remove-staging-tap` shows exactly the two task commits. Squash them into one commit on `main` with the Task 1 message body (it already carries `Closes #4` and the trailer lines), then confirm `git log origin/main..main` before any push; pushing is an outward-facing action and waits for Eric.
 
 ## Self-review notes
