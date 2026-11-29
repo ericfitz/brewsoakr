@@ -538,7 +538,12 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         let report = self.brew.session_report();
         let out = self.out.get_mut();
         let mut summary = Section::new(&mut *out, "Summary");
-        for line in report::summary_lines(&self.counts, report.added_bytes, report.freed_bytes) {
+        for line in report::summary_lines(
+            self.verb,
+            &self.counts,
+            report.added_bytes,
+            report.freed_bytes,
+        ) {
             writeln!(summary, "{line}")?;
         }
         drop(summary);
@@ -2267,7 +2272,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            summary_has(&text, "upgraded", "2"),
+            summary_has(&text, "reinstalled", "2"),
             "simdutf counted once: {text}"
         );
     }
@@ -4485,7 +4490,7 @@ mod tests {
                 [strs(&["reinstall", "--formula", "ericfitz/brewsoak/alpha"])],
                 "{text}"
             );
-            assert!(summary_has(&text, "upgraded", "1"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "1"), "{text}");
             assert!(summary_has(&text, "skipped", "0"), "{text}");
             assert_eq!(
                 tap_file(tap.path(), "Formula/alpha.rb"),
@@ -4506,7 +4511,7 @@ mod tests {
                 [strs(&["reinstall", "--formula", "ericfitz/brewsoak/alpha"])],
                 "{text}"
             );
-            assert!(summary_has(&text, "upgraded", "0"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
             assert_eq!(tree(tap.path()), before, "{text}");
         }
 
@@ -4702,7 +4707,7 @@ mod tests {
             let text = reinstall_with_flags(&brew, &git, &snaps, tap.path(), &["packer"], &[]);
             assert!(reinstall_commands(&brew).is_empty(), "{text}");
             assert!(text.contains("changed since the soaked cutoff"), "{text}");
-            assert!(summary_has(&text, "upgraded", "0"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
         }
 
         #[test]
@@ -4716,7 +4721,7 @@ mod tests {
             assert!(reinstall_commands(&brew).is_empty(), "{text}");
             no_command_names(&brew, "alpha");
             assert!(text.contains("brewsoak's tap is not ready"), "{text}");
-            assert!(summary_has(&text, "upgraded", "0"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
             assert_eq!(tree(tap.path()), before);
         }
 
@@ -6027,7 +6032,7 @@ mod tests {
                 runs.iter().any(|a| a == &["reinstall", "font-hack"]),
                 "{runs:?}"
             );
-            assert!(summary_has(&text, "upgraded", "1"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "1"), "{text}");
         }
 
         #[test]

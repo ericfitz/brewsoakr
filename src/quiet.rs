@@ -316,6 +316,11 @@ impl Filter {
         {
             return None;
         }
+        // `Already downloaded: <cache path>`: the check-mark `Bottle` line
+        // that follows names the package (#36).
+        if t.starts_with("Already downloaded: ") {
+            return None;
+        }
         if let Some(rest) = t.strip_prefix(CHECK) {
             return self.download_line(rest.trim());
         }
@@ -1028,6 +1033,37 @@ mod tests {
     fn drops_updating_homebrew_banner() {
         let (out, _) = run("==> Updating Homebrew...\nAlready up-to-date.\n");
         assert_eq!(out, vec!["Already up-to-date.".to_string()]);
+    }
+
+    #[test]
+    fn already_downloaded_line_is_dropped() {
+        // Recorded from a real `brew reinstall` whose bottle manifest was
+        // already cached (#36); the check-mark Bottle line stands for it.
+        let input = "\
+==> Fetching downloads for: liblinear
+==> Downloading https://ghcr.io/v2/homebrew/core/liblinear/manifests/sha256:3265
+Already downloaded: /tmp/cache/Homebrew/downloads/df30--liblinear-2.50-1.bottle_manifest.json
+\u{2714}\u{fe0e} Bottle liblinear (2.50)
+==> Reinstalling liblinear
+==> Pouring liblinear--2.50.arm64_golden_gate.bottle.1.tar.gz";
+        let (out, _) = run(input);
+        assert_eq!(
+            out,
+            vec![
+                "  downloading liblinear 2.50",
+                "  installing liblinear 2.50"
+            ],
+            "{out:#?}"
+        );
+        // No-soak shows brew's own `reinstalling` line; the cache line still goes.
+        assert_eq!(
+            run_nosoak(input),
+            vec![
+                "  downloading liblinear 2.50",
+                "reinstalling liblinear",
+                "  installing liblinear 2.50"
+            ],
+        );
     }
 
     #[test]

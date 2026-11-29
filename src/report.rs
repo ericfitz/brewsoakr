@@ -258,12 +258,14 @@ pub fn nosoak_header_running(verb: Verb, dry_run: bool, brew_verbs: &[&str]) -> 
 
 /// One `label  value` row per count, values right-aligned in one column and
 /// zero rows kept. The caller's `Section` supplies the indent.
-pub fn summary_lines(c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<String> {
-    let upgraded = if c.dry_run {
-        "would upgrade"
-    } else {
-        "upgraded"
+pub fn summary_lines(verb: Verb, c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<String> {
+    // A reinstall has no dry run (`apply::reinstall` refuses one), so it has
+    // no "would" form; install and upgrade keep "upgraded" (#36).
+    let done = match verb {
+        Verb::Reinstall => "reinstalled",
+        Verb::Upgrade | Verb::Install => "upgraded",
     };
+    let upgraded = if c.dry_run { "would upgrade" } else { done };
     let mut rows: Vec<(&str, String)> = vec![
         (upgraded, c.upgraded.to_string()),
         ("already soaked", c.soaked.to_string()),
@@ -283,11 +285,7 @@ pub fn summary_lines(c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<Stri
         .map(|(label, value)| {
             let mut line = format!("{label:<lw$} {value:>vw$}");
             if label == "no-soak" && c.no_soak > 0 {
-                let did = if c.dry_run {
-                    "would upgrade"
-                } else {
-                    "upgraded"
-                };
+                let did = if c.dry_run { "would upgrade" } else { done };
                 line.push_str(&format!(
                     "  ({} {did}, {} already up-to-date",
                     c.no_soak_upgraded, c.no_soak_current
@@ -373,7 +371,12 @@ mod tests {
     #[test]
     fn summary_lines_table() {
         let mb = 1024 * 1024;
-        let got = summary_lines(&sample_counts(), 31 * mb + mb / 5, 28 * mb + mb / 2);
+        let got = summary_lines(
+            Verb::Upgrade,
+            &sample_counts(),
+            31 * mb + mb / 5,
+            28 * mb + mb / 2,
+        );
         let want = [
             "upgraded            2",
             "already soaked    162",
@@ -395,23 +398,32 @@ mod tests {
         let mut c = sample_counts();
         c.no_soak_no_result = 1;
         assert!(
-            summary_lines(&c, 0, 0)[7]
+            summary_lines(Verb::Upgrade, &c, 0, 0)[7]
                 .ends_with("  (1 upgraded, 3 already up-to-date, 1 no result)")
         );
         c.dry_run = true;
-        let lines = summary_lines(&c, 0, 0);
+        let lines = summary_lines(Verb::Upgrade, &c, 0, 0);
         assert!(lines[0].starts_with("would upgrade"), "{lines:?}");
         assert!(lines[7].contains("(1 would upgrade, "), "{lines:?}");
         c.no_soak = 0;
         assert!(
-            summary_lines(&c, 0, 0)[7].ends_with("0"),
+            summary_lines(Verb::Upgrade, &c, 0, 0)[7].ends_with("0"),
             "no suffix at zero"
         );
     }
 
     #[test]
+    fn summary_names_a_reinstall_as_reinstalled() {
+        let lines = summary_lines(Verb::Reinstall, &sample_counts(), 0, 0);
+        assert!(lines[0].starts_with("reinstalled "), "{lines:?}");
+        assert!(lines[7].contains("(1 reinstalled, "), "{lines:?}");
+        let lines = summary_lines(Verb::Install, &sample_counts(), 0, 0);
+        assert!(lines[0].starts_with("upgraded "), "{lines:?}");
+    }
+
+    #[test]
     fn summary_keeps_zero_rows() {
-        let got = summary_lines(&Counts::default(), 0, 0);
+        let got = summary_lines(Verb::Upgrade, &Counts::default(), 0, 0);
         assert_eq!(got.len(), 11, "{got:?}");
         assert!(
             got[9].starts_with("installed") && got[9].ends_with(" 0B"),
