@@ -242,8 +242,24 @@ pub(crate) struct Loaded {
 /// One name's `BY_NAME_RUBY` answer, or brew's reason it has none.
 type LoadedAnswer = Result<Loaded, String>;
 
-/// The answer for a name the loader script printed no row for.
-const NO_LOADER_ROW: &str = "brew ruby gave no answer for this name";
+/// Why a name of a loader script has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoaderError {
+    /// The script printed no row for the name.
+    Missing,
+    /// The name's row failed: an `ERR` row's message, or a malformed or doubled row.
+    Message(String),
+}
+
+impl LoaderError {
+    /// The text shown to the user.
+    fn text(self) -> String {
+        match self {
+            Self::Missing => "brew ruby gave no answer for this name".to_string(),
+            Self::Message(text) => text,
+        }
+    }
+}
 
 /// One answer per `asked` `(kind, name)` from `BY_NAME_RUBY` output. The
 /// `asked` entries must be unique: a row is consumed by the first entry that
@@ -254,23 +270,25 @@ const NO_LOADER_ROW: &str = "brew ruby gave no answer for this name";
 pub(crate) fn parse_by_name_lines(
     stdout: &str,
     asked: &[(PkgKind, String)],
-) -> Vec<Result<Loaded, String>> {
-    let mut rows: HashMap<(&str, &str), Vec<Result<Loaded, String>>> = HashMap::new();
+) -> Vec<Result<Loaded, LoaderError>> {
+    let mut rows: HashMap<(&str, &str), Vec<Result<Loaded, LoaderError>>> = HashMap::new();
     for line in stdout.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() >= 3 && matches!(fields[0], "OK" | "ERR") {
             rows.entry((fields[1], fields[2]))
                 .or_default()
-                .push(parse_by_name_row(&fields));
+                .push(parse_by_name_row(&fields).map_err(LoaderError::Message));
         }
     }
     asked
         .iter()
         .map(
             |(kind, name)| match rows.remove(&(kind_tag(*kind), name.as_str())) {
-                None => Err(NO_LOADER_ROW.to_string()),
+                None => Err(LoaderError::Missing),
                 Some(mut found) if found.len() == 1 => found.remove(0),
-                Some(_) => Err("brew ruby answered this name more than once".to_string()),
+                Some(_) => Err(LoaderError::Message(
+                    "brew ruby answered this name more than once".to_string(),
+                )),
             },
         )
         .collect()
@@ -316,23 +334,26 @@ fn parse_by_name_row(fields: &[&str]) -> Result<Loaded, String> {
 
 /// One answer per asked name from a finished loader run. Rows the script
 /// printed are used whatever its exit status; when it failed, a name with no
-/// row gets brew's failure text instead of `NO_LOADER_ROW`.
+/// row gets brew's failure text instead of the missing-row text.
 fn by_name_answers(output: &Output, asking: &[(PkgKind, String)]) -> Vec<Result<Loaded, String>> {
     let answers = parse_by_name_lines(&String::from_utf8_lossy(&output.stdout), asking);
-    if output.status.success() {
-        return answers;
-    }
-    let text = match brew_fail(output) {
+    let failure = (!output.status.success()).then(|| match brew_fail(output) {
         Error::Brew { message, .. } => message,
         other => other.to_string(),
-    };
+    });
     answers
         .into_iter()
-        .map(|answer| match answer {
-            Err(e) if e == NO_LOADER_ROW => Err(text.clone()),
-            other => other,
-        })
+        .map(|answer| answer.map_err(|e| missing_or(e, &failure)))
         .collect()
+}
+
+/// An answer error as text: a missing row gets brew's failure text when the
+/// script failed, anything else keeps its own text.
+fn missing_or(e: LoaderError, failure: &Option<String>) -> String {
+    match (e, failure) {
+        (LoaderError::Missing, Some(text)) => text.clone(),
+        (e, _) => e.text(),
+    }
 }
 
 /// Compare one loaded answer with what the query expects.
@@ -408,24 +429,29 @@ pub struct TapQuery {
 /// never by position: a missing or duplicated row is that query's `Err`, and a
 /// line that is not a row for an asked query (a stray brew message, a row for
 /// another name) is never assigned. The `asked` entries must be unique.
-pub(crate) fn parse_tap_lines(stdout: &str, asked: &[TapQuery]) -> Vec<Result<String, String>> {
-    type Rows<'a> = HashMap<(&'a str, &'a str, &'a str), Vec<Result<String, String>>>;
+pub(crate) fn parse_tap_lines(
+    stdout: &str,
+    asked: &[TapQuery],
+) -> Vec<Result<String, LoaderError>> {
+    type Rows<'a> = HashMap<(&'a str, &'a str, &'a str), Vec<Result<String, LoaderError>>>;
     let mut rows: Rows = HashMap::new();
     for line in stdout.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() >= 4 && matches!(fields[0], "OK" | "ERR") {
             rows.entry((fields[1], fields[2], fields[3]))
                 .or_default()
-                .push(parse_tap_row(&fields));
+                .push(parse_tap_row(&fields).map_err(LoaderError::Message));
         }
     }
     asked
         .iter()
         .map(
             |q| match rows.remove(&(kind_tag(q.kind), q.method.tag(), q.name.as_str())) {
-                None => Err(NO_LOADER_ROW.to_string()),
+                None => Err(LoaderError::Missing),
                 Some(mut found) if found.len() == 1 => found.remove(0),
-                Some(_) => Err("brew ruby answered this name more than once".to_string()),
+                Some(_) => Err(LoaderError::Message(
+                    "brew ruby answered this name more than once".to_string(),
+                )),
             },
         )
         .collect()
@@ -467,19 +493,13 @@ fn parse_tap_row(fields: &[&str]) -> Result<String, String> {
 /// with no row gets brew's failure text.
 fn tap_answers(output: &Output, asking: &[TapQuery]) -> Vec<Result<String, String>> {
     let answers = parse_tap_lines(&String::from_utf8_lossy(&output.stdout), asking);
-    if output.status.success() {
-        return answers;
-    }
-    let text = match brew_fail(output) {
+    let failure = (!output.status.success()).then(|| match brew_fail(output) {
         Error::Brew { message, .. } => message,
         other => other.to_string(),
-    };
+    });
     answers
         .into_iter()
-        .map(|answer| match answer {
-            Err(e) if e == NO_LOADER_ROW => Err(text.clone()),
-            other => other,
-        })
+        .map(|answer| answer.map_err(|e| missing_or(e, &failure)))
         .collect()
 }
 
@@ -2671,6 +2691,25 @@ fn parse_json_string(s: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// `parse_by_name_lines` with each error as its user-visible text.
+    fn text_by_name_lines(
+        stdout: &str,
+        asked: &[(PkgKind, String)],
+    ) -> Vec<Result<Loaded, String>> {
+        parse_by_name_lines(stdout, asked)
+            .into_iter()
+            .map(|a| a.map_err(LoaderError::text))
+            .collect()
+    }
+
+    /// `parse_tap_lines` with each error as its user-visible text.
+    fn text_tap_lines(stdout: &str, asked: &[TapQuery]) -> Vec<Result<String, String>> {
+        parse_tap_lines(stdout, asked)
+            .into_iter()
+            .map(|a| a.map_err(LoaderError::text))
+            .collect()
+    }
+
     #[test]
     fn mock_events_interleave_queries_and_visible_runs() {
         let brew = MockBrew::new();
@@ -4563,7 +4602,7 @@ done
             (PkgKind::Formula, "f".to_string()),
             (PkgKind::Formula, "g".to_string()),
         ];
-        let got = parse_by_name_lines(out, &q);
+        let got = text_by_name_lines(out, &q);
         assert_eq!(
             got[0],
             Ok(Loaded {
@@ -4594,7 +4633,7 @@ done
 
     #[test]
     fn parse_by_name_lines_short_output_is_err_for_the_missing_names() {
-        let got = parse_by_name_lines(
+        let got = text_by_name_lines(
             "OK\tformula\ta\thomebrew/core\t1\tabc\tfalse\tfalse\n",
             &asked(&["a", "b", "c"]),
         );
@@ -4608,7 +4647,7 @@ done
         let out = "Warning: something brew printed\n\
                    OK\tformula\ta\thomebrew/core\t1\tabc\tfalse\tfalse\n\
                    OK\tformula\tb\tother/tap\t2\tdef\tfalse\tfalse\n";
-        let got = parse_by_name_lines(out, &asked(&["a", "b"]));
+        let got = text_by_name_lines(out, &asked(&["a", "b"]));
         assert_eq!(got[0].as_ref().unwrap().tap, "homebrew/core");
         assert_eq!(got[1].as_ref().unwrap().tap, "other/tap");
     }
@@ -4617,7 +4656,7 @@ done
     fn parse_by_name_lines_matches_rows_by_name_not_position() {
         let out = "OK\tformula\tb\tother/tap\t2\tdef\tfalse\tfalse\n\
                    OK\tformula\ta\thomebrew/core\t1\tabc\tfalse\tfalse\n";
-        let got = parse_by_name_lines(out, &asked(&["a", "b"]));
+        let got = text_by_name_lines(out, &asked(&["a", "b"]));
         assert_eq!(got[0].as_ref().unwrap().tap, "homebrew/core");
         assert_eq!(got[1].as_ref().unwrap().tap, "other/tap");
     }
@@ -4626,7 +4665,7 @@ done
     fn parse_by_name_lines_never_assigns_a_row_for_an_unasked_name() {
         let out = "OK\tformula\tzzz\thomebrew/core\t1\tabc\tfalse\tfalse\n\
                    OK\tcask\ta\thomebrew/cask\t1\tabc\tfalse\tfalse\n";
-        let got = parse_by_name_lines(out, &asked(&["a"]));
+        let got = text_by_name_lines(out, &asked(&["a"]));
         assert!(got[0].is_err(), "a cask row is not the formula's answer");
     }
 
@@ -4635,7 +4674,7 @@ done
         let out = "OK\tformula\ta\thomebrew/core\t1\tabc\tfalse\tfalse\n\
                    OK\tformula\ta\tother/tap\t1\tabc\tfalse\tfalse\n\
                    OK\tformula\tb\thomebrew/core\t1\tabc\tfalse\tfalse\n";
-        let got = parse_by_name_lines(out, &asked(&["a", "b"]));
+        let got = text_by_name_lines(out, &asked(&["a", "b"]));
         assert!(got[0].is_err());
         assert!(got[1].is_ok());
     }
@@ -4829,14 +4868,14 @@ esac
     #[test]
     fn parse_by_name_lines_keeps_an_err_message_that_contains_tabs() {
         let out = "ERR\tformula\twget\tRuntimeError\tbad\tthing\there\n";
-        let got = parse_by_name_lines(out, &asked(&["wget"]));
+        let got = text_by_name_lines(out, &asked(&["wget"]));
         assert_eq!(got[0], Err("bad thing here".to_string()));
     }
 
     #[test]
     fn parse_by_name_row_rejects_an_err_row_without_a_message_field() {
         let out = "ERR\tformula\twget\tRuntimeError\n";
-        let got = parse_by_name_lines(out, &asked(&["wget"]));
+        let got = text_by_name_lines(out, &asked(&["wget"]));
         assert!(
             got[0]
                 .as_ref()
@@ -5055,7 +5094,7 @@ esac
     #[test]
     fn parse_by_name_lines_reads_the_satisfied_column() {
         let out = "OK\tformula\ta\thomebrew/core\t1.0\tabc\tfalse\ttrue\n";
-        let got = parse_by_name_lines(out, &asked(&["a"]));
+        let got = text_by_name_lines(out, &asked(&["a"]));
         let l = got[0].as_ref().expect("row");
         assert!(!l.installed_current);
         assert!(l.satisfied);
@@ -5064,7 +5103,7 @@ esac
     #[test]
     fn parse_by_name_row_rejects_a_non_boolean_satisfied_column() {
         let out = "OK\tformula\ta\thomebrew/core\t1.0\tabc\tfalse\tmaybe\n";
-        let got = parse_by_name_lines(out, &asked(&["a"]));
+        let got = text_by_name_lines(out, &asked(&["a"]));
         assert!(
             got[0].as_ref().unwrap_err().contains("satisfied"),
             "{got:?}"
@@ -5074,7 +5113,7 @@ esac
     #[test]
     fn parse_by_name_row_rejects_a_row_without_the_satisfied_column() {
         let out = "OK\tformula\ta\thomebrew/core\t1.0\tabc\tfalse\n";
-        let got = parse_by_name_lines(out, &asked(&["a"]));
+        let got = text_by_name_lines(out, &asked(&["a"]));
         assert!(
             got[0]
                 .as_ref()
@@ -5708,7 +5747,7 @@ esac
             tq(PkgKind::Formula, TapMethod::Resolve, "d"),
             tq(PkgKind::Formula, TapMethod::Resolve, "e"),
         ];
-        let got = parse_tap_lines(out, &asked);
+        let got = text_tap_lines(out, &asked);
         assert_eq!(got[0], Ok("hashicorp/tap".to_string()));
         assert_eq!(got[1], Ok("homebrew/cask".to_string()));
         assert_eq!(
@@ -5723,14 +5762,14 @@ esac
     fn parse_tap_lines_does_not_answer_one_method_with_the_other() {
         let out = "OK\tformula\tbottle\ta\thomebrew/core\n";
         let got = parse_tap_lines(out, &resolve_q(&["a"]));
-        assert_eq!(got[0], Err(NO_LOADER_ROW.to_string()));
+        assert_eq!(got[0], Err(LoaderError::Missing));
     }
 
     #[test]
     fn parse_tap_lines_missing_row_is_err_and_rows_match_by_key_not_position() {
         let out = "OK\tformula\tresolve\tb\tacme/two\n";
         let got = parse_tap_lines(out, &resolve_q(&["a", "b"]));
-        assert_eq!(got[0], Err(NO_LOADER_ROW.to_string()));
+        assert_eq!(got[0], Err(LoaderError::Missing));
         assert_eq!(got[1], Ok("acme/two".to_string()));
     }
 
@@ -5738,7 +5777,7 @@ esac
     fn parse_tap_lines_duplicate_rows_are_err() {
         let out = "OK\tformula\tresolve\ta\tacme/one\nOK\tformula\tresolve\ta\tacme/two\n\
                    OK\tformula\tresolve\tb\tacme/b\n";
-        let got = parse_tap_lines(out, &resolve_q(&["a", "b"]));
+        let got = text_tap_lines(out, &resolve_q(&["a", "b"]));
         assert_eq!(
             got[0],
             Err("brew ruby answered this name more than once".to_string())
@@ -5750,14 +5789,14 @@ esac
     fn parse_tap_lines_ignores_a_stray_line_and_a_row_for_an_unasked_name() {
         let out = "Warning: something\nOK\tformula\tresolve\tzzz\tacme/z\n\
                    OK\tformula\tresolve\ta\tacme/a\n";
-        let got = parse_tap_lines(out, &resolve_q(&["a"]));
+        let got = text_tap_lines(out, &resolve_q(&["a"]));
         assert_eq!(got, vec![Ok("acme/a".to_string())]);
     }
 
     #[test]
     fn parse_tap_lines_keeps_an_err_message_that_contains_tabs() {
         let out = "ERR\tformula\tresolve\ta\tRuntimeError\tbad\tthing\there\n";
-        let got = parse_tap_lines(out, &resolve_q(&["a"]));
+        let got = text_tap_lines(out, &resolve_q(&["a"]));
         assert_eq!(got[0], Err("bad thing here".to_string()));
     }
 
@@ -5774,10 +5813,36 @@ esac
     }
 
     #[test]
+    fn an_err_row_worded_like_the_missing_loader_row_text_is_not_a_missing_row() {
+        // A real ERR row keeps its own message even when the script failed and
+        // brew's failure text would replace a genuinely missing row.
+        let text = "brew ruby gave no answer for this name";
+        let out = output_of(
+            1,
+            &format!("ERR\tformula\tresolve\ta\tRuntimeError\t{text}\n"),
+            "Error: boom\n",
+        );
+        let got = tap_answers(&out, &resolve_q(&["a", "b"]));
+        assert_eq!(got[0], Err(text.to_string()));
+        assert_eq!(got[1], Err("Error: boom".to_string()));
+        let out = output_of(
+            1,
+            &format!("ERR\tformula\ta\tRuntimeError\t{text}\n"),
+            "Error: boom\n",
+        );
+        let got = by_name_answers(&out, &asked(&["a", "b"]));
+        assert_eq!(got[0], Err(text.to_string()));
+        assert_eq!(got[1], Err("Error: boom".to_string()));
+    }
+
+    #[test]
     fn tap_answers_of_a_successful_script_report_a_missing_row_as_no_answer() {
         let out = output_of(0, "", "");
         let got = tap_answers(&out, &resolve_q(&["a"]));
-        assert_eq!(got[0], Err(NO_LOADER_ROW.to_string()));
+        assert_eq!(
+            got[0],
+            Err("brew ruby gave no answer for this name".to_string())
+        );
     }
 
     /// A text check of the Ruby source: Ruby cannot run in tests, so the parser
@@ -5838,7 +5903,7 @@ esac
             tq(PkgKind::Formula, TapMethod::Resolve, "cats"),
             tq(PkgKind::Formula, TapMethod::Resolve, "dogs"),
         ];
-        let got = parse_tap_lines(out, &qs);
+        let got = text_tap_lines(out, &qs);
         let cats = got[0].clone().unwrap_err();
         assert!(crate::taps::ambiguous_formula(&cats), "{cats}");
         let dogs = got[1].clone().unwrap_err();
