@@ -1159,10 +1159,17 @@ mod tests {
             &mut out,
         )
         .unwrap();
+        // brew cannot load `x` by its bare name from a tap it does not have, so
+        // brewsoak holds it rather than hand brew `nobody/tap/x` (which would
+        // make brew trust the tap): the run exits non-zero and brew installs nothing.
         assert!(!r.refused);
-        let runs = lock_runs(&brew);
-        assert_eq!(runs[0], vec!["update".to_string()]);
-        assert_eq!(runs[1], vec!["install", "nobody/tap/x"]);
+        assert_eq!(r.brew_status, Some(1));
+        assert_eq!(lock_runs(&brew), vec![vec!["update".to_string()]]);
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("no-soak: x does not load from nobody/tap by its bare name"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1179,6 +1186,7 @@ mod tests {
             )],
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "brewsoak", Ok("ericfitz/tap".into()));
         let cfg = cfg_with("NO_SOAK = [\"ericfitz/tap\"]\n");
         let inv = inv_from(&brew, &cfg);
         let tap = tempfile::tempdir().unwrap();
@@ -1202,13 +1210,17 @@ mod tests {
             runs,
             vec![
                 vec!["update".to_string()],
-                vec!["reinstall".to_string(), "ericfitz/tap/brewsoak".to_string()]
+                vec![
+                    "reinstall".to_string(),
+                    "--formula".to_string(),
+                    "brewsoak".to_string()
+                ]
             ]
         );
     }
 
     #[test]
-    fn reinstall_true_repair_of_tap_package_uses_full_token() {
+    fn reinstall_true_repair_of_tap_package_goes_by_bare_name() {
         let git = InMemoryGit::new();
         git.insert_blob(
             "tapcut",
@@ -1232,6 +1244,7 @@ mod tests {
             )],
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "terraform", Ok("hashicorp/tap".into()));
         let cfg = cfg24();
         let inv = inv_from(&brew, &cfg);
         let snaps = tap_snaps(&git, "hashicorp/tap", Some("tapcut"), "taphead");
@@ -1256,7 +1269,8 @@ mod tests {
                 vec!["update".to_string()],
                 vec![
                     "reinstall".to_string(),
-                    "hashicorp/tap/terraform".to_string()
+                    "--formula".to_string(),
+                    "terraform".to_string()
                 ]
             ]
         );
@@ -1278,6 +1292,7 @@ mod tests {
             ..MockBrew::new()
         };
         let snaps = tap_snaps(&git, "hashicorp/tap", Some("tapcut"), "taphead");
+        brew.answer_tap(PkgKind::Formula, "terraform", Ok("hashicorp/tap".into()));
         (brew, git, snaps)
     }
 

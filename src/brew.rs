@@ -329,6 +329,133 @@ pub(crate) fn judge(loaded: &Loaded, q: &NameQuery) -> ByName {
     }
 }
 
+/// Runs under `brew ruby -e`: ARGV holds `kind method name` triples, and each
+/// prints one tab-separated row: `OK kind method name tap`, or `ERR kind method
+/// name class message`. It asks brew's own argument resolver (the one
+/// `install`, `upgrade` and `reinstall` use, `method` being `bottle` for
+/// `install` and `resolve` for the other two) which tap a bare name loads
+/// from, so brewsoak hands brew a bare name only where brew resolves it to the
+/// tap brewsoak means. Names arrive as arguments, never as Ruby source.
+const TAP_OF_NAME_RUBY: &str = r#"require "cli/named_args"
+ARGV.each_slice(3) do |kind, method, name|
+  begin
+    tap = Homebrew::CLI::NamedArgs.new(name, cask_options: kind == "cask").to_formulae_and_casks(only: kind.to_sym, method: method.to_sym).first.tap&.name
+    puts ["OK", kind, method, name, tap].join("\t")
+  rescue StandardError, ScriptError => e
+    puts ["ERR", kind, method, name, e.class.to_s.tr("\t", " "), e.message.lines.first.to_s.strip.tr("\t", " ")].join("\t")
+  end
+end"#;
+
+/// Which of brew's loaders a `TapQuery` asks: the one the verb that will run
+/// uses (`install` is `Bottle`; `upgrade` and `reinstall` are `Resolve`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TapMethod {
+    Resolve,
+    Bottle,
+}
+
+impl TapMethod {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Resolve => "resolve",
+            Self::Bottle => "bottle",
+        }
+    }
+
+    /// The loader brew's `verb` uses for a bare name.
+    pub fn for_verb(verb: &str) -> Self {
+        if verb == "install" {
+            Self::Bottle
+        } else {
+            Self::Resolve
+        }
+    }
+}
+
+/// One question for `Brew::resolve_taps`: the tap brew loads `name` from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TapQuery {
+    pub kind: PkgKind,
+    pub method: TapMethod,
+    /// Bare name or cask token.
+    pub name: String,
+}
+
+/// One answer per `asked` query from `TAP_OF_NAME_RUBY` output: the lowercase
+/// tap, or brew's reason it has none. Rows are matched by `kind method name`,
+/// never by position: a missing or duplicated row is that query's `Err`, and a
+/// line that is not a row for an asked query (a stray brew message, a row for
+/// another name) is never assigned. The `asked` entries must be unique.
+pub(crate) fn parse_tap_lines(stdout: &str, asked: &[TapQuery]) -> Vec<Result<String, String>> {
+    type Rows<'a> = HashMap<(&'a str, &'a str, &'a str), Vec<Result<String, String>>>;
+    let mut rows: Rows = HashMap::new();
+    for line in stdout.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() >= 4 && matches!(fields[0], "OK" | "ERR") {
+            rows.entry((fields[1], fields[2], fields[3]))
+                .or_default()
+                .push(parse_tap_row(&fields));
+        }
+    }
+    asked
+        .iter()
+        .map(
+            |q| match rows.remove(&(kind_tag(q.kind), q.method.tag(), q.name.as_str())) {
+                None => Err(NO_LOADER_ROW.to_string()),
+                Some(mut found) if found.len() == 1 => found.remove(0),
+                Some(_) => Err("brew ruby answered this name more than once".to_string()),
+            },
+        )
+        .collect()
+}
+
+fn parse_tap_row(fields: &[&str]) -> Result<String, String> {
+    match fields {
+        ["OK", _, _, _, tap] => {
+            let tap = tap.trim().to_lowercase();
+            if tap.is_empty() {
+                Err("brew reports no tap for this name".to_string())
+            } else {
+                Ok(tap)
+            }
+        }
+        ["ERR", _, _, _, class, message @ ..] if !message.is_empty() => {
+            let message = message.join(" ");
+            let message = message.trim();
+            Err(if message.is_empty() {
+                class.trim().to_string()
+            } else {
+                message.to_string()
+            })
+        }
+        _ => Err(format!(
+            "unparseable brew loader row: {}",
+            fields.join("\t").trim()
+        )),
+    }
+}
+
+/// One answer per asked query from a finished `TAP_OF_NAME_RUBY` run. Rows the
+/// script printed are used whatever its exit status; when it failed, a query
+/// with no row gets brew's failure text.
+fn tap_answers(output: &Output, asking: &[TapQuery]) -> Vec<Result<String, String>> {
+    let answers = parse_tap_lines(&String::from_utf8_lossy(&output.stdout), asking);
+    if output.status.success() {
+        return answers;
+    }
+    let text = match brew_fail(output) {
+        Error::Brew { message, .. } => message,
+        other => other.to_string(),
+    };
+    answers
+        .into_iter()
+        .map(|answer| match answer {
+            Err(e) if e == NO_LOADER_ROW => Err(text.clone()),
+            other => other,
+        })
+        .collect()
+}
+
 pub trait Brew {
     fn brew_bin(&self) -> &Path;
     /// Capturing run for JSON (`info`, `outdated`, `tap-info`), `deps`, `--cellar` and `--caskroom`.
@@ -352,6 +479,18 @@ pub trait Brew {
     /// that name (unknown name, untrusted tap, a script brewsoak could not
     /// read). The outer `Err` is only "brew not found".
     fn by_name(&self, queries: &[NameQuery]) -> Result<Vec<Result<ByName, String>>, Error>;
+    /// The tap brew's own loader for the verb that will run (`TapMethod`)
+    /// loads each bare name from, one answer per query, in order. `Err(text)`
+    /// is brew's failure for that name. The outer `Err` is "brew not found",
+    /// or a failure of the whole call; a Brew that does not implement it
+    /// fails the whole call, so nothing is handed to brew by bare name.
+    fn resolve_taps(&self, queries: &[TapQuery]) -> Result<Vec<Result<String, String>>, Error> {
+        let _ = queries;
+        Err(Error::Brew {
+            status: 1,
+            message: "this Brew cannot ask which tap loads a name".to_string(),
+        })
+    }
     /// Every installed tap, as `brew tap-info --json --installed` reports it.
     fn tap_info(&self) -> Result<Vec<TapInfo>, Error>;
     /// `brew tap-new --no-git <tap>`. `Err` is the first non-empty line of
@@ -472,6 +611,8 @@ pub struct ProcessBrew {
     /// `BY_NAME_RUBY` answers, failures included, keyed by `(kind, name)`.
     /// Cleared by `brew update`.
     loaded: Mutex<HashMap<(&'static str, String), LoadedAnswer>>,
+    /// `TAP_OF_NAME_RUBY` answers, failures included. Cleared by `brew update`.
+    tap_of: Mutex<HashMap<TapQuery, Result<String, String>>>,
     /// Installed packages seen by `installed_packages`.
     installed_names: Mutex<Vec<(PkgKind, String)>>,
     /// The installed names went along with an earlier `by_name` spawn.
@@ -565,6 +706,7 @@ impl ProcessBrew {
             detect_failures: Mutex::new(HashMap::new()),
             host: std::cell::OnceCell::new(),
             loaded: Mutex::new(HashMap::new()),
+            tap_of: Mutex::new(HashMap::new()),
             installed_names: Mutex::new(Vec::new()),
             installed_asked: Mutex::new(false),
             deps_memo: Mutex::new(HashMap::new()),
@@ -590,6 +732,13 @@ pub struct MockBrew {
     pub by_name: BTreeMap<String, Result<ByName, String>>,
     /// Every query `by_name` was asked, in order.
     pub by_name_queries: Mutex<Vec<NameQuery>>,
+    /// What `resolve_taps` reports per `(kind, name)`; an unscripted name is
+    /// `Err("no answer")`, so no test passes by default.
+    pub tap_of: Mutex<BTreeMap<(PkgKind, String), Result<String, String>>>,
+    /// Makes `resolve_taps` fail as a whole with this text.
+    pub tap_of_error: Option<String>,
+    /// Every query `resolve_taps` was asked, in order.
+    pub tap_queries: Mutex<Vec<TapQuery>>,
     pub taps: Vec<TapInfo>,
     /// The soak tap `tap_info` appends unless `taps` already names it;
     /// `None` means not tapped.
@@ -622,8 +771,8 @@ pub struct MockBrew {
     pub on_call: Mutex<Option<OnCall>>,
     pub runs: Mutex<Vec<Vec<String>>>,
     pub visible_runs: Mutex<Vec<Vec<String>>>,
-    /// One ordered log across both kinds of call: `by_name <kind> <name>` per
-    /// query, and `visible <args joined by one space>` per `run_visible_in`.
+    /// One ordered log across both kinds of call: `by_name <kind> <name>` and
+    /// `resolve_taps <kind> <method> <name>` per query, and `visible <args joined by one space>` per `run_visible_in`.
     pub events: Mutex<Vec<String>>,
     /// The `RunContext` of the latest `run_visible_in` call.
     pub last_ctx: Mutex<Option<quiet::RunContext>>,
@@ -693,6 +842,9 @@ impl Default for MockBrew {
             deps_calls: Mutex::new(Vec::new()),
             by_name: BTreeMap::new(),
             by_name_queries: Mutex::new(Vec::new()),
+            tap_of: Mutex::new(BTreeMap::new()),
+            tap_of_error: None,
+            tap_queries: Mutex::new(Vec::new()),
             taps: Vec::new(),
             soak_tap: Some(TapInfo::new(crate::origin::SOAK_TAP, None)),
             tap_new_error: None,
@@ -739,6 +891,23 @@ impl Default for MockBrew {
 }
 
 impl MockBrew {
+    /// Scripts what `resolve_taps` reports for `(kind, name)`, unless a test
+    /// already did.
+    pub fn answer_tap(&self, kind: PkgKind, name: &str, answer: Result<String, String>) {
+        self.tap_of
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((kind, name.to_string()), answer);
+    }
+
+    /// Whether a test scripted an answer for `(kind, name)`.
+    pub fn has_tap_answer(&self, kind: PkgKind, name: &str) -> bool {
+        self.tap_of
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(kind, name.to_string()))
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -804,6 +973,10 @@ impl Brew for ProcessBrew {
         if args.first().map(String::as_str) == Some("update") {
             // Whatever the exit status, brew may have moved its taps.
             self.loaded
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.tap_of
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
@@ -1169,6 +1342,47 @@ impl Brew for ProcessBrew {
             .map(|q| match loaded.get(&(kind_tag(q.kind), q.name.clone())) {
                 Some(Ok(l)) => Ok(judge(l, q)),
                 Some(Err(e)) => Err(e.clone()),
+                None => Err("brew loader gave no answer".to_string()),
+            })
+            .collect())
+    }
+
+    fn resolve_taps(&self, queries: &[TapQuery]) -> Result<Vec<Result<String, String>>, Error> {
+        let mut asking: Vec<TapQuery> = Vec::new();
+        {
+            let known = self.tap_of.lock().unwrap_or_else(|e| e.into_inner());
+            for q in queries {
+                if !known.contains_key(q) && !asking.contains(q) {
+                    asking.push(q.clone());
+                }
+            }
+        }
+        if !asking.is_empty() {
+            let mut args = vec![
+                "ruby".to_string(),
+                "-e".to_string(),
+                TAP_OF_NAME_RUBY.to_string(),
+                "--".to_string(),
+            ];
+            for q in &asking {
+                args.extend([
+                    kind_tag(q.kind).to_string(),
+                    q.method.tag().to_string(),
+                    q.name.clone(),
+                ]);
+            }
+            let output = self.run(&args)?;
+            let answers = tap_answers(&output, &asking);
+            let mut known = self.tap_of.lock().unwrap_or_else(|e| e.into_inner());
+            for (q, answer) in asking.into_iter().zip(answers) {
+                known.insert(q, answer);
+            }
+        }
+        let known = self.tap_of.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(queries
+            .iter()
+            .map(|q| match known.get(q) {
+                Some(answer) => answer.clone(),
                 None => Err("brew loader gave no answer".to_string()),
             })
             .collect())
@@ -1688,6 +1902,38 @@ impl Brew for MockBrew {
                         satisfied: false,
                     })
                 })
+            })
+            .collect())
+    }
+
+    fn resolve_taps(&self, queries: &[TapQuery]) -> Result<Vec<Result<String, String>>, Error> {
+        self.tap_queries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(queries.iter().cloned());
+        for q in queries {
+            self.record_event(format!(
+                "resolve_taps {} {} {}",
+                kind_tag(q.kind),
+                q.method.tag(),
+                q.name
+            ));
+        }
+        if let Some(message) = &self.tap_of_error {
+            return Err(Error::Brew {
+                status: 1,
+                message: message.clone(),
+            });
+        }
+        Ok(queries
+            .iter()
+            .map(|q| {
+                self.tap_of
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&(q.kind, q.name.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| Err("no answer".to_string()))
             })
             .collect())
     }
@@ -5384,5 +5630,206 @@ esac
             kegs_brew_left_out(cellar, &[]),
             vec![hidden("widget", Some("acme/new"), None, false)]
         );
+    }
+
+    fn tq(kind: PkgKind, method: TapMethod, name: &str) -> TapQuery {
+        TapQuery {
+            kind,
+            method,
+            name: name.into(),
+        }
+    }
+
+    fn resolve_q(names: &[&str]) -> Vec<TapQuery> {
+        names
+            .iter()
+            .map(|n| tq(PkgKind::Formula, TapMethod::Resolve, n))
+            .collect()
+    }
+
+    #[test]
+    fn parse_tap_lines_reads_ok_and_err_rows_keyed_by_kind_method_and_name() {
+        let out = "OK\tformula\tresolve\ta\tHashiCorp/Tap\n\
+                   OK\tcask\tbottle\tb\thomebrew/cask\n\
+                   ERR\tformula\tbottle\tc\tFormulaUnavailableError\tNo available formula with the name \"c\".\n\
+                   OK\tformula\tresolve\td\t\n\
+                   OK\tformula\tresolve\te\ttoo\tmany\tfields\n";
+        let asked = vec![
+            tq(PkgKind::Formula, TapMethod::Resolve, "a"),
+            tq(PkgKind::Cask, TapMethod::Bottle, "b"),
+            tq(PkgKind::Formula, TapMethod::Bottle, "c"),
+            tq(PkgKind::Formula, TapMethod::Resolve, "d"),
+            tq(PkgKind::Formula, TapMethod::Resolve, "e"),
+        ];
+        let got = parse_tap_lines(out, &asked);
+        assert_eq!(got[0], Ok("hashicorp/tap".to_string()));
+        assert_eq!(got[1], Ok("homebrew/cask".to_string()));
+        assert_eq!(
+            got[2],
+            Err("No available formula with the name \"c\".".to_string())
+        );
+        assert!(got[3].is_err(), "an empty tap is not an answer");
+        assert!(got[4].as_ref().unwrap_err().contains("unparseable"));
+    }
+
+    #[test]
+    fn parse_tap_lines_does_not_answer_one_method_with_the_other() {
+        let out = "OK\tformula\tbottle\ta\thomebrew/core\n";
+        let got = parse_tap_lines(out, &resolve_q(&["a"]));
+        assert_eq!(got[0], Err(NO_LOADER_ROW.to_string()));
+    }
+
+    #[test]
+    fn parse_tap_lines_missing_row_is_err_and_rows_match_by_key_not_position() {
+        let out = "OK\tformula\tresolve\tb\tacme/two\n";
+        let got = parse_tap_lines(out, &resolve_q(&["a", "b"]));
+        assert_eq!(got[0], Err(NO_LOADER_ROW.to_string()));
+        assert_eq!(got[1], Ok("acme/two".to_string()));
+    }
+
+    #[test]
+    fn parse_tap_lines_duplicate_rows_are_err() {
+        let out = "OK\tformula\tresolve\ta\tacme/one\nOK\tformula\tresolve\ta\tacme/two\n\
+                   OK\tformula\tresolve\tb\tacme/b\n";
+        let got = parse_tap_lines(out, &resolve_q(&["a", "b"]));
+        assert_eq!(
+            got[0],
+            Err("brew ruby answered this name more than once".to_string())
+        );
+        assert_eq!(got[1], Ok("acme/b".to_string()));
+    }
+
+    #[test]
+    fn parse_tap_lines_ignores_a_stray_line_and_a_row_for_an_unasked_name() {
+        let out = "Warning: something\nOK\tformula\tresolve\tzzz\tacme/z\n\
+                   OK\tformula\tresolve\ta\tacme/a\n";
+        let got = parse_tap_lines(out, &resolve_q(&["a"]));
+        assert_eq!(got, vec![Ok("acme/a".to_string())]);
+    }
+
+    #[test]
+    fn parse_tap_lines_keeps_an_err_message_that_contains_tabs() {
+        let out = "ERR\tformula\tresolve\ta\tRuntimeError\tbad\tthing\there\n";
+        let got = parse_tap_lines(out, &resolve_q(&["a"]));
+        assert_eq!(got[0], Err("bad thing here".to_string()));
+    }
+
+    #[test]
+    fn tap_answers_keep_printed_rows_when_the_script_fails_and_give_the_rest_brews_text() {
+        let out = output_of(
+            1,
+            "OK\tformula\tresolve\ta\tacme/a\n",
+            "Error: boom\nmore\n",
+        );
+        let got = tap_answers(&out, &resolve_q(&["a", "b"]));
+        assert_eq!(got[0], Ok("acme/a".to_string()));
+        assert_eq!(got[1], Err("Error: boom\nmore".to_string()));
+    }
+
+    #[test]
+    fn tap_answers_of_a_successful_script_report_a_missing_row_as_no_answer() {
+        let out = output_of(0, "", "");
+        let got = tap_answers(&out, &resolve_q(&["a"]));
+        assert_eq!(got[0], Err(NO_LOADER_ROW.to_string()));
+    }
+
+    /// A text check of the Ruby source: Ruby cannot run in tests, so the parser
+    /// tests carry the behavior.
+    #[test]
+    fn tap_script_replaces_tabs_in_error_text_and_uses_brews_own_resolver() {
+        assert!(TAP_OF_NAME_RUBY.contains(r#"e.message.lines.first.to_s.strip.tr("\t", " ")"#));
+        assert!(TAP_OF_NAME_RUBY.contains(r#"require "cli/named_args""#));
+        assert!(
+            TAP_OF_NAME_RUBY
+                .contains("to_formulae_and_casks(only: kind.to_sym, method: method.to_sym)")
+        );
+        assert!(TAP_OF_NAME_RUBY.contains("cask_options: kind == \"cask\""));
+    }
+
+    fn fake_tap_brew(tmp: &Path) -> (ProcessBrew, PathBuf) {
+        let log = tmp.join("log");
+        let script = tmp.join("brew.sh");
+        let body = format!(
+            r#"#!/bin/sh
+case "$1" in
+  ruby)
+    shift 4
+    echo "ruby $*" >> {log}
+    while [ $# -gt 0 ]; do
+      if [ "$3" = "crashme" ]; then echo "boom" >&2; exit 3; fi
+      printf 'OK\t%s\t%s\t%s\tHashiCorp/Tap\n' "$1" "$2" "$3"
+      shift 3
+    done
+    ;;
+  *)
+    echo "$@" >> {log}
+    ;;
+esac
+"#,
+            log = log.display()
+        );
+        crate::test_util::write_executable(&script, body);
+        (ProcessBrew::new(script), log)
+    }
+
+    #[test]
+    fn process_brew_resolve_taps_passes_kind_method_name_triples_and_asks_once() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_tap_brew(tmp.path());
+        let qs = vec![
+            tq(PkgKind::Formula, TapMethod::Resolve, "terraform"),
+            tq(PkgKind::Cask, TapMethod::Bottle, "firefox"),
+        ];
+        let got = brew.resolve_taps(&qs).expect("resolve_taps");
+        assert_eq!(
+            got,
+            vec![Ok("hashicorp/tap".into()), Ok("hashicorp/tap".into())]
+        );
+        brew.resolve_taps(&qs).expect("again");
+        assert_eq!(
+            log_lines(&log),
+            vec!["ruby formula resolve terraform cask bottle firefox"]
+        );
+    }
+
+    #[test]
+    fn process_brew_resolve_taps_forgets_its_answers_after_brew_update() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, log) = fake_tap_brew(tmp.path());
+        let qs = resolve_q(&["terraform"]);
+        brew.resolve_taps(&qs).expect("first");
+        brew.run_visible(&["update".to_string()], &mut Vec::new())
+            .expect("update");
+        brew.resolve_taps(&qs).expect("second");
+        let rubies = log_lines(&log)
+            .into_iter()
+            .filter(|l| l.starts_with("ruby "))
+            .count();
+        assert_eq!(rubies, 2);
+    }
+
+    #[test]
+    fn process_brew_resolve_taps_keeps_rows_printed_before_the_script_died() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (brew, _log) = fake_tap_brew(tmp.path());
+        let got = brew
+            .resolve_taps(&resolve_q(&["wget", "crashme", "after"]))
+            .expect("resolve_taps");
+        assert_eq!(got[0], Ok("hashicorp/tap".into()));
+        assert!(got[1].as_ref().unwrap_err().contains("boom"));
+        assert!(got[2].as_ref().unwrap_err().contains("boom"));
+    }
+
+    #[test]
+    fn mock_brew_resolve_taps_answers_only_what_a_test_configures() {
+        let brew = MockBrew::default();
+        brew.answer_tap(PkgKind::Formula, "a", Ok("acme/a".into()));
+        let got = brew.resolve_taps(&resolve_q(&["a", "b"])).expect("mock");
+        assert_eq!(got[0], Ok("acme/a".into()));
+        assert_eq!(got[1], Err("no answer".into()));
+        let cask = brew
+            .resolve_taps(&[tq(PkgKind::Cask, TapMethod::Resolve, "a")])
+            .expect("mock");
+        assert_eq!(cask[0], Err("no answer".into()), "answers are per kind");
     }
 }

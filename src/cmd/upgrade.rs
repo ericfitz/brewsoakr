@@ -1195,6 +1195,7 @@ mod tests {
             .into(),
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "brewsoak", Ok("ericfitz/tap".into()));
         let cfg = cfg_with("NO_SOAK = [\"ericfitz/tap\"]\n");
         let inv = inv_from(&brew, &cfg);
         let mut snaps = core_snaps();
