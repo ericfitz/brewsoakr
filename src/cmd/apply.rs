@@ -130,12 +130,16 @@ pub fn reinstall(
             PkgClass::NoSoak => {
                 let installed = inv.find_in(&r.origin, &r.name);
                 let official = session.is_official(installed);
+                // An installed official or third-party package asks and runs
+                // as its installed kind; core and cask keep `split_kinds`.
+                let kind_known = official || nosoak::is_third_party(&r.origin, official);
                 session.nosoak.push(nosoak::Target {
+                    switch_tap: false,
+                    kind: installed.filter(|_| kind_known).map(|p| p.kind),
+                    official,
+                    tapped: r.tapped,
                     origin: r.origin,
                     name: r.name,
-                    switch_tap: false,
-                    kind: installed.filter(|_| official).map(|p| p.kind),
-                    official,
                 });
                 continue;
             }
@@ -184,13 +188,81 @@ pub fn reinstall(
                     r.name
                 )?;
             }
-            // Full token, so a tap formula resolves in its own tap.
-            let token = nosoak::brew_token(&r.origin, &r.name);
+            // A third-party package goes by its bare name and kind flag, and
+            // only where brew's own loader for `reinstall` loads that name
+            // from its origin; a full token would make brew trust the tap.
+            let mut bare_kind = None;
+            if nosoak::is_third_party(&r.origin, session.is_official(Some(pkg))) {
+                let item = nosoak::BareItem {
+                    origin: &r.origin,
+                    name: &r.name,
+                    kind: Some(pkg.kind),
+                    verb: "reinstall",
+                };
+                let decision = nosoak::bare_decisions(brew, &[item])?
+                    .pop()
+                    .unwrap_or_else(|| {
+                        Err(format!("{}: brew gave no answer for its bare name", r.name))
+                    });
+                match decision {
+                    Ok(kind) => bare_kind = Some(kind),
+                    Err(text) => {
+                        writeln!(
+                            session.out,
+                            "held {}: brew does not load it by its bare name",
+                            r.name
+                        )?;
+                        session.defer_held(format!("reinstall: {text}"));
+                        session.counts.held += 1;
+                        session.refused = true;
+                        continue;
+                    }
+                }
+            }
+            // Only a core or cask origin has a bare name brew loads as the
+            // package; any other state is held, never given a
+            // `user/repo/name` token.
+            let plain_token = nosoak::repair_token(&r.origin, &r.name);
+            if bare_kind.is_none() && plain_token.is_none() {
+                writeln!(
+                    session.out,
+                    "held {}: origin {} is not one brewsoak can reinstall from",
+                    r.name, r.origin
+                )?;
+                session.defer_held(format!(
+                    "reinstall: {}: origin {} is not one brewsoak can reinstall from; use brew to reinstall it",
+                    r.name, r.origin
+                ));
+                session.counts.held += 1;
+                session.refused = true;
+                continue;
+            }
             writeln!(session.out, "reinstalling {}", r.name)?;
-            let mut args = vec!["reinstall".to_string()];
-            args.extend(crate::flags::filter_for_verb("reinstall", user_flags).kept);
             session.note_dropped_flags("reinstall", user_flags, "repair reinstalls");
-            args.push(token);
+            let args = match bare_kind {
+                Some(kind) => {
+                    session.note_replaced_kind_flags(
+                        "reinstall",
+                        user_flags,
+                        kind,
+                        "repair reinstalls",
+                    );
+                    tap::brew_reinstall_args(
+                        &PkgRef {
+                            name: r.name.clone(),
+                            kind,
+                        },
+                        &r.name,
+                        user_flags,
+                    )
+                }
+                None => {
+                    let mut args = vec!["reinstall".to_string()];
+                    args.extend(crate::flags::filter_for_verb("reinstall", user_flags).kept);
+                    args.extend(plain_token);
+                    args
+                }
+            };
             let (ok, installed_now) = session.record_run(&args)?;
             if ok {
                 session.counts.reinstalled += 1;
@@ -451,6 +523,21 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         }
     }
 
+    /// brew calls a package outdated while a newer artifact soaks; say why
+    /// nothing was installed. A bare run lists it, a named run adds a note.
+    fn note_soaking(&mut self, view: &ResolvedView, name: &str, origin: &str) {
+        let Some(label) = view.soaking_label() else {
+            return;
+        };
+        if self.bare_run {
+            self.soaking.push(format!("{name} {label}"));
+        } else {
+            let (installed_ver, _) = view_versions(view);
+            let hours = self.cfg.effective_hours(origin);
+            self.defer(report::soaking_note(name, &installed_ver, &label, hours));
+        }
+    }
+
     /// A package brewsoak refused or could not act on.
     fn defer_held(&mut self, msg: String) {
         if !self.deferred.iter().any(|(_, text)| *text == msg) {
@@ -462,6 +549,27 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     fn note_dropped_flags(&mut self, verb: &str, flags: &[String], context: &str) {
         let dropped = crate::flags::filter_for_verb(verb, flags).dropped;
         if let Some(note) = crate::flags::dropped_note(verb, &dropped, context) {
+            self.defer(note);
+        }
+    }
+
+    /// Say once which of the user's kind flags brewsoak replaced with the
+    /// package's own (`--formula` or `--cask`), which brew would reject twice.
+    fn note_replaced_kind_flags(
+        &mut self,
+        verb: &str,
+        flags: &[String],
+        kind: PkgKind,
+        context: &str,
+    ) {
+        // A flag that names the package's own kind is not replaced by
+        // anything different, so it needs no note.
+        let replaced: Vec<String> = flags
+            .iter()
+            .filter(|f| tap::kind_of_flag(f).is_some_and(|k| k != kind))
+            .cloned()
+            .collect();
+        if let Some(note) = crate::flags::kind_flag_note(verb, &replaced, context) {
             self.defer(note);
         }
     }
@@ -659,6 +767,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                 && installed.is_some(),
             kind: installed.map(|p| p.kind),
             official: self.is_official(installed),
+            tapped: r.tapped,
             origin: r.origin,
             name: r.name,
         }
@@ -853,16 +962,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                     // brew would reinstall it under --greedy; say why we did not.
                     self.defer(latest_note(&name));
                 }
-                // brew calls it outdated; say why nothing was installed.
-                if let Some(label) = view.soaking_label() {
-                    if self.bare_run {
-                        self.soaking.push(format!("{name} {label}"));
-                    } else {
-                        let (installed_ver, _) = view_versions(&view);
-                        let hours = self.cfg.effective_hours(&r.origin);
-                        self.defer(report::soaking_note(&name, &installed_ver, &label, hours));
-                    }
-                }
+                self.note_soaking(&view, &name, &r.origin);
             }
             DesiredAction::LeaveSourceChanged => {
                 if self.brew_verb == "install" {
@@ -872,6 +972,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
                     let (installed_ver, _) = view_versions(&view);
                     self.defer(source_changed_note(&name, &installed_ver));
                 }
+                self.note_soaking(&view, &name, &r.origin);
             }
             // Silent, as brew is: the app updates itself. `-v` shows the line.
             DesiredAction::LeaveAutoUpdates => {}
@@ -1501,7 +1602,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     fn hold_untrusted(&mut self, name: &str, tap: &str) -> Result<(), Error> {
         writeln!(self.out, "held {name}: brew does not trust tap {tap}")?;
         self.defer_held(format!(
-            "{name}: brew does not trust tap {tap}; run brew trust {tap}, or add it to NO_SOAK"
+            "{name}: brew does not trust tap {tap}; run brew trust {tap}"
         ));
         self.counts.held += 1;
         self.refused = true;
@@ -1523,7 +1624,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             "held {target}: dependency {dep}: brew does not trust tap {tap}"
         )?;
         self.defer_held(format!(
-            "{target}: dependency {dep}: brew does not trust tap {tap}; run brew trust {tap}, or add it to NO_SOAK"
+            "{target}: dependency {dep}: brew does not trust tap {tap}; run brew trust {tap}"
         ));
         Ok(())
     }
@@ -1618,7 +1719,8 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     }
 
     /// Spec "No-soak packages": after all soaked work, one `brew update` and
-    /// one `brew <verb>` with every no-soak package as a full token.
+    /// one `brew <verb>` with every no-soak package (a third-party one by
+    /// bare name, after brew says where it loads from).
     fn run_nosoak(&mut self) -> Result<(), Error> {
         let targets = std::mem::take(&mut self.nosoak);
         let step = nosoak::run_step_after(
@@ -1630,6 +1732,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             self.out.get_mut(),
         )?;
         self.counts.no_soak += step.count;
+        self.counts.held += step.held;
         self.counts.no_soak_upgraded += step.upgraded;
         self.counts.no_soak_current += step.current;
         self.counts.no_soak_no_result += step.no_result;
@@ -1643,7 +1746,11 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             }
         }
         for note in step.notes {
-            self.defer(note);
+            if step.held_notes.contains(&note) {
+                self.defer_held(note);
+            } else {
+                self.defer(note);
+            }
         }
         if step.soak_tap_refused {
             let note = self.soak_refusal().note();
@@ -2698,8 +2805,101 @@ mod tests {
             )],
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "brewsoak", Ok("ericfitz/tap".into()));
         let cfg = cfg_with("NO_SOAK = [\"ericfitz/tap\", \"wget\"]\n");
         (brew, git, cfg)
+    }
+
+    #[test]
+    fn upgrade_holds_a_no_soak_package_brew_loads_from_another_tap_and_exits_nonzero() {
+        let (brew, git, cfg) = soaked_and_no_soak_world();
+        // brew would load `brewsoak` from core: never hand it `ericfitz/tap/brewsoak`.
+        brew.answer_tap(PkgKind::Formula, "brewsoak", Ok("homebrew/core".into()));
+        let inv = inv_from(&brew, &cfg);
+        let tap = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let r = upgrade(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git,
+            &core_snaps(),
+            test_cache(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &[],
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        let runs = lock_runs(&brew);
+        assert!(
+            runs.iter()
+                .all(|a| a.iter().all(|x| !x.ends_with("brewsoak"))),
+            "{runs:?}"
+        );
+        assert!(
+            runs.contains(&vec!["upgrade".to_string(), "wget".to_string()]),
+            "{runs:?}"
+        );
+        assert_eq!(r.brew_status, Some(1));
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            summary_has(&text, "held", "1") && summary_has(&text, "no-soak", "1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("no-soak: brewsoak does not load from ericfitz/tap by its bare name (brew loads it from homebrew/core)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn reinstall_of_an_installed_third_party_cask_asks_and_runs_as_its_installed_kind() {
+        let brew = MockBrew {
+            installed: vec![cask_pkg_from(
+                "fox",
+                "acme/tap",
+                crate::brew::version_only_cask_receipt("fox", "1.0.0"),
+            )],
+            taps: vec![tapped(
+                "acme/tap",
+                Some("https://github.com/acme/homebrew-tap"),
+            )],
+            ..MockBrew::new()
+        };
+        // The formula probe would resolve `fox` to core; the cask is acme's.
+        brew.answer_tap(PkgKind::Formula, "fox", Ok("homebrew/core".into()));
+        brew.answer_tap(PkgKind::Cask, "fox", Ok("acme/tap".into()));
+        let cfg = cfg_with("NO_SOAK = [\"acme/tap\"]\n");
+        let inv = inv_from(&brew, &cfg);
+        let tap = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let r = reinstall(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git_empty(),
+            &core_snaps(),
+            test_cache(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["fox".to_string()],
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let ran = brew.visible_runs.lock().unwrap().clone();
+        assert!(
+            ran.contains(&vec![
+                "reinstall".to_string(),
+                "--cask".into(),
+                "fox".into()
+            ]),
+            "{text}\n{ran:?}"
+        );
+        assert!(!r.refused, "{text}");
     }
 
     #[test]
@@ -2728,10 +2928,15 @@ mod tests {
             run_is_name_install(&runs[1..2], "alpha"),
             "soaked first: {runs:?}"
         );
-        assert_eq!(runs[2], vec!["upgrade", "ericfitz/tap/brewsoak", "wget"]);
+        assert_eq!(runs[2], vec!["upgrade", "wget"]);
+        assert_eq!(
+            runs[3],
+            vec!["upgrade", "--formula", "brewsoak"],
+            "a third-party package goes by its bare name, in a flagged run"
+        );
         assert_eq!(
             runs.len(),
-            3,
+            4,
             "the no-soak step repeats no update: {runs:?}"
         );
         assert!(!r.refused);
@@ -2805,6 +3010,12 @@ mod tests {
         fn deps(&self, k: PkgKind, token: &str) -> Result<Vec<String>, Error> {
             self.note(format!("deps {token}"));
             self.inner.deps(k, token)
+        }
+        fn resolve_taps(
+            &self,
+            q: &[crate::brew::TapQuery],
+        ) -> Result<Vec<Result<String, String>>, Error> {
+            self.inner.resolve_taps(q)
         }
     }
 
@@ -3301,6 +3512,7 @@ mod tests {
             )],
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "vault", Ok("hashicorp/tap".into()));
         let cfg = cfg_with("NO_SOAK = [\"hashicorp/tap\"]\n");
         let mut origins = OriginRecords::default();
         origins.set(PkgKind::Formula, "vault", "hashicorp/tap");
@@ -3327,11 +3539,7 @@ mod tests {
         )
         .unwrap();
         let runs = lock_runs(&brew);
-        assert_eq!(
-            runs[1],
-            vec!["reinstall", "hashicorp/tap/vault"],
-            "{runs:?}"
-        );
+        assert_eq!(runs[1], vec!["reinstall", "--formula", "vault"], "{runs:?}");
     }
 
     fn switch_world(next: Vec<(i32, Vec<u8>)>) -> (MockBrew, Config) {
@@ -3347,6 +3555,7 @@ mod tests {
             next_outputs: std::sync::Mutex::new(next.into()),
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "vault", Ok("hashicorp/tap".into()));
         (brew, cfg_with("NO_SOAK = [\"hashicorp/tap\"]\n"))
     }
 
@@ -4363,6 +4572,12 @@ mod tests {
                 let tap = tempfile::tempdir().unwrap();
                 let (mut brew, git) = soak_world(tap.path());
                 brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+                // HEAD equals the cutoff, so nothing is soaking.
+                git.insert_blob(
+                    "headsha",
+                    "Formula/a/alpha.rb",
+                    formula_rb("alpha", "1.1.0", "midsha"),
+                );
                 let before = tree(tap.path());
                 let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), names, flags);
                 assert!(alpha_soak_commands(&brew).is_empty(), "{text}");
@@ -4394,6 +4609,12 @@ mod tests {
             let tap = tempfile::tempdir().unwrap();
             let (mut brew, git) = soak_world(tap.path());
             brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+            // HEAD equals the cutoff, so nothing is soaking.
+            git.insert_blob(
+                "headsha",
+                "Formula/a/alpha.rb",
+                formula_rb("alpha", "1.1.0", "midsha"),
+            );
             let beta = formula_rb("beta", "1.1.0", "midsha");
             git.insert_blob("cutoffsha", "Formula/b/beta.rb", beta.clone());
             git.insert_blob("headsha", "Formula/b/beta.rb", beta);
@@ -4420,6 +4641,38 @@ mod tests {
             assert!(!r.refused, "{text}");
             assert!(summary_has(&text, "upgraded", "1"), "{text}");
             assert!(summary_has(&text, "already soaked", "1"), "{text}");
+        }
+
+        #[test]
+        fn bare_upgrade_lists_a_soaking_same_version_change_under_still_soaking() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = soak_world(tap.path());
+            brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+            let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), &[], &[]);
+            assert!(!r.refused, "{text}");
+            assert!(
+                text.contains("Still soaking (left at the cutoff):\n    alpha 1.2.0\n"),
+                "{text}"
+            );
+            assert!(summary_has(&text, "soaking", "1"), "{text}");
+            assert!(summary_has(&text, "already soaked", "0"), "{text}");
+            assert!(!text.contains("changed source"), "{text}");
+        }
+
+        #[test]
+        fn named_upgrade_of_a_soaking_same_version_change_notes_both_after_each_other() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git) = soak_world(tap.path());
+            brew.installed[0] = formula_pkg("alpha", formula_rb("alpha", "1.1.0", "oldsha"));
+            let (r, text) = run_upgrade(&brew, &git, &core_snaps(), tap.path(), &["alpha"], &[]);
+            assert!(!r.refused, "{text}");
+            let source = text.find(ALPHA_SOURCE_NOTE).expect(&text);
+            let soaking = text
+                .find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is at the cutoff version")
+                .expect(&text);
+            assert!(source < soaking, "{text}");
+            assert!(summary_has(&text, "soaking", "1"), "{text}");
+            assert!(summary_has(&text, "already soaked", "0"), "{text}");
         }
 
         /// Runs a named `install` or `reinstall` of `alpha` over an installed
@@ -4482,7 +4735,10 @@ mod tests {
                     .any(|l| l.trim() == "alpha is already installed"),
                 "{text}"
             );
-            assert!(text.contains(ALPHA_SOURCE_NOTE), "{text}");
+            let source = text.find(ALPHA_SOURCE_NOTE).expect(&text);
+            let soaking = text.find("alpha: 1.2.0 is still in the 24h soak window; installed 1.1.0 is at the cutoff version").expect(&text);
+            assert!(source < soaking, "{text}");
+            assert!(summary_has(&text, "soaking", "1"), "{text}");
             assert!(alpha_soak_commands(&brew).is_empty(), "{text}");
         }
 
@@ -4516,6 +4772,8 @@ mod tests {
                 "{text}"
             );
             assert!(summary_has(&text, "skipped", "0"), "{text}");
+            assert!(summary_has(&text, "soaking", "0"), "{text}");
+            assert!(!text.contains("soak window; installed"), "{text}");
             assert_eq!(
                 tap_file(tap.path(), "Formula/alpha.rb"),
                 Some(formula_rb("alpha", "1.1.0", "midsha").into_bytes()),
@@ -4539,6 +4797,8 @@ mod tests {
                 summary_has(&text, "reinstalled", "0") && summary_has(&text, "upgraded", "0"),
                 "{text}"
             );
+            assert!(summary_has(&text, "soaking", "0"), "{text}");
+            assert!(!text.contains("soak window; installed"), "{text}");
             assert_eq!(tree(tap.path()), before, "{text}");
         }
 
@@ -4687,6 +4947,242 @@ mod tests {
                 matches!((queried, ran), (Some(q), Some(r)) if q < r),
                 "{events:?}"
             );
+        }
+
+        /// `soak_and_packer_world` with `packer` (hashicorp/tap) installed at
+        /// the tap's HEAD, so a named `reinstall` is the true repair.
+        fn packer_at_head_world(tap: &Path) -> (MockBrew, InMemoryGit, Snapshots) {
+            let (mut brew, git, snaps) = soak_and_packer_world(tap);
+            brew.installed.retain(|p| p.name != "packer");
+            brew.installed.push(formula_pkg_from(
+                "packer",
+                "hashicorp/tap",
+                formula_rb("packer", "1.17.0", "newsha"),
+            ));
+            (brew, git, snaps)
+        }
+
+        /// A named `reinstall` of `packer`, with the run's result.
+        fn repair_packer(
+            brew: &MockBrew,
+            git: &InMemoryGit,
+            snaps: &Snapshots,
+            tap: &Path,
+            flags: &[&str],
+        ) -> (RunResult, String) {
+            let cfg = cfg24();
+            let inv = inv_from(brew, &cfg);
+            let lock = crate::lock::RunLock::for_tests();
+            let names = vec!["packer".to_string()];
+            let flags = strs(flags);
+            let mut out = Vec::new();
+            let r = reinstall(
+                &lock,
+                brew,
+                git,
+                snaps,
+                test_cache(),
+                tap,
+                &inv,
+                &cfg,
+                &names,
+                &flags,
+                &mut out,
+            )
+            .unwrap();
+            (r, String::from_utf8(out).unwrap())
+        }
+
+        #[test]
+        fn true_repair_of_a_third_party_package_reinstalls_by_bare_name_with_its_kind_flag() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("hashicorp/tap".into()));
+            let (r, text) =
+                repair_packer(&brew, &git, &snaps, tap.path(), &["--cask", "--verbose"]);
+            assert_eq!(
+                reinstall_commands(&brew),
+                [strs(&["reinstall", "--formula", "--verbose", "packer"])],
+                "{text}"
+            );
+            let asked = brew.tap_queries.lock().unwrap().clone();
+            assert_eq!(
+                asked,
+                vec![crate::brew::TapQuery {
+                    kind: PkgKind::Formula,
+                    method: crate::brew::TapMethod::Resolve,
+                    name: "packer".into(),
+                }]
+            );
+            assert!(!r.refused, "{text}");
+            assert!(summary_has(&text, "reinstalled", "1"), "{text}");
+        }
+
+        #[test]
+        fn true_repair_notes_the_kind_flag_it_replaces() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("hashicorp/tap".into()));
+            let (_, text) = repair_packer(&brew, &git, &snaps, tap.path(), &["--cask"]);
+            assert_eq!(
+                reinstall_commands(&brew),
+                [strs(&["reinstall", "--formula", "packer"])],
+                "{text}"
+            );
+            assert!(
+                text.contains("--cask dropped from repair reinstalls"),
+                "{text}"
+            );
+        }
+
+        /// An official cask (receipt names the soak tap) whose origin is a
+        /// third-party tap, at that tap's HEAD: brewsoak has no bare-name
+        /// token for it, so a named `reinstall` must hold it.
+        #[test]
+        fn true_repair_of_an_official_package_with_a_third_party_origin_is_held() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = packer_at_head_world(tap.path());
+            git.insert_blob("taphead", "Casks/fox.rb", cask_rb("fox", "1.17.0"));
+            git.insert_tree("taphead", &["Formula/packer.rb", "Casks/fox.rb"]);
+            brew.installed.push(InstalledPkg {
+                own_tap: Some(crate::origin::OwnTap::Soak),
+                ..cask_pkg_from(
+                    "fox",
+                    "hashicorp/tap",
+                    crate::brew::version_only_cask_receipt("fox", "1.17.0"),
+                )
+            });
+            let cfg = cfg24();
+            let inv = inv_from(&brew, &cfg);
+            let fox = inv.pkgs.iter().find(|p| p.name == "fox").unwrap();
+            assert_eq!(fox.origin, "hashicorp/tap");
+            let mut out = Vec::new();
+            let r = reinstall(
+                &crate::lock::RunLock::for_tests(),
+                &brew,
+                &git,
+                &snaps,
+                test_cache(),
+                tap.path(),
+                &inv,
+                &cfg,
+                &["fox".to_string()],
+                &[],
+                &mut out,
+            )
+            .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(r.refused, "{text}");
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            assert!(summary_has(&text, "held", "1"), "{text}");
+            assert!(!text.contains("reinstalling fox"), "{text}");
+            let held = text.find("Held:").expect(&text);
+            let note = text
+                .find("reinstall: fox: origin hashicorp/tap is not one brewsoak can reinstall from")
+                .expect(&text);
+            assert!(note > held, "{text}");
+        }
+
+        #[test]
+        fn true_repair_does_not_note_a_kind_flag_that_matches_the_package() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("hashicorp/tap".into()));
+            let (_, text) = repair_packer(&brew, &git, &snaps, tap.path(), &["--formula"]);
+            assert_eq!(
+                reinstall_commands(&brew),
+                [strs(&["reinstall", "--formula", "packer"])],
+                "{text}"
+            );
+            assert!(!text.contains("dropped from repair reinstalls"), "{text}");
+        }
+
+        #[test]
+        fn true_repair_is_held_when_brew_loads_the_bare_name_from_another_tap() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("homebrew/core".into()));
+            let (r, text) = repair_packer(&brew, &git, &snaps, tap.path(), &[]);
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            no_command_names(&brew, "packer");
+            assert!(r.refused, "{text}");
+            assert!(summary_has(&text, "held", "1"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
+            assert!(
+                text.contains("reinstall: packer does not load from hashicorp/tap by its bare name (brew loads it from homebrew/core); brewsoak will not pass hashicorp/tap/packer, which would make brew trust it; use `brew reinstall hashicorp/tap/packer` to bypass brewsoak."),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn true_repair_is_held_for_an_untrusted_tap_an_ambiguous_name_and_an_error() {
+            for (answer, note) in [
+                (
+                    "Refusing to load formula hashicorp/tap/packer from untrusted tap hashicorp/tap.",
+                    "reinstall: packer: brew does not trust tap hashicorp/tap; brewsoak never trusts it for you; run `brew trust hashicorp/tap` or `brew reinstall hashicorp/tap/packer` yourself.",
+                ),
+                (
+                    "Formulae found in multiple taps: hashicorp/tap/packer, acme/tap/packer",
+                    "reinstall: packer matches formulae in several taps; brewsoak will not pass hashicorp/tap/packer, which would make brew trust it; use `brew reinstall hashicorp/tap/packer` to bypass brewsoak.",
+                ),
+                (
+                    "No available formula with the name \"packer\".",
+                    "reinstall: packer does not load from hashicorp/tap by its bare name (brew: No available formula with the name \"packer\".); brewsoak will not pass hashicorp/tap/packer, which would make brew trust it; use `brew reinstall hashicorp/tap/packer` to bypass brewsoak.",
+                ),
+            ] {
+                let tap = tempfile::tempdir().unwrap();
+                let (brew, git, snaps) = packer_at_head_world(tap.path());
+                brew.answer_tap(PkgKind::Formula, "packer", Err(answer.into()));
+                let (r, text) = repair_packer(&brew, &git, &snaps, tap.path(), &[]);
+                no_command_names(&brew, "packer");
+                assert!(r.refused, "{text}");
+                assert!(summary_has(&text, "held", "1"), "{text}");
+                assert!(text.contains(note), "{text}");
+            }
+        }
+
+        #[test]
+        fn true_repair_of_a_package_whose_tap_is_not_tapped_is_held_as_unsoakable() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.taps
+                .retain(|t| !t.name.eq_ignore_ascii_case("hashicorp/tap"));
+            brew.answer_tap(PkgKind::Formula, "packer", Ok("hashicorp/tap".into()));
+            let (r, text) = repair_packer(&brew, &git, &snaps, tap.path(), &[]);
+            assert!(reinstall_commands(&brew).is_empty(), "{text}");
+            no_command_names(&brew, "packer");
+            // An untapped tap makes the package unsoakable, so it is held
+            // before the repair path, and brew is never asked about it.
+            assert!(brew.tap_queries.lock().unwrap().is_empty(), "{text}");
+            assert!(r.refused, "{text}");
+            assert!(summary_has(&text, "held", "1"), "{text}");
+            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
+            assert!(
+                text.contains(
+                    "packer: tap hashicorp/tap is not installed; run brew tap hashicorp/tap first"
+                ),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn true_repair_is_held_when_brew_gives_no_answer() {
+            let tap = tempfile::tempdir().unwrap();
+            let (brew, git, snaps) = packer_at_head_world(tap.path());
+            let (r, text) = repair_packer(&brew, &git, &snaps, tap.path(), &[]);
+            no_command_names(&brew, "packer");
+            assert!(r.refused && summary_has(&text, "held", "1"), "{text}");
+        }
+
+        #[test]
+        fn true_repair_of_a_failed_lookup_holds_with_brews_text() {
+            let tap = tempfile::tempdir().unwrap();
+            let (mut brew, git, snaps) = packer_at_head_world(tap.path());
+            brew.tap_of_error = Some("brew ruby exploded".into());
+            let (r, text) = repair_packer(&brew, &git, &snaps, tap.path(), &[]);
+            no_command_names(&brew, "packer");
+            assert!(r.refused && summary_has(&text, "held", "1"), "{text}");
+            assert!(text.contains("brew: brew ruby exploded"), "{text}");
         }
 
         #[test]

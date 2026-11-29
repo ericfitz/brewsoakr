@@ -404,7 +404,7 @@ mod tests {
         assert!(
             text.find("Held:")
                 < text.find(
-                    "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap, or add it to NO_SOAK"
+                    "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap"
                 ),
             "the note sits under Held: {text}"
         );
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(r.brew_status, None, "a trust hold is not a brew failure");
         assert!(
             text.contains(
-                "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap, or add it to NO_SOAK"
+                "packer: brew does not trust tap hashicorp/tap; run brew trust hashicorp/tap"
             ),
             "{text}"
         );
@@ -1137,9 +1137,12 @@ mod tests {
         .unwrap();
         assert!(r.refused);
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("tap nobody/tap is not installed; run brew tap nobody/tap first, or add it to NO_SOAK"), "{text}");
+        assert!(
+            text.contains("tap nobody/tap is not installed; run brew tap nobody/tap first"),
+            "{text}"
+        );
         assert!(lock_runs(&brew).is_empty());
-        // No-soak entry: brew handles it (brew auto-taps).
+        // No-soak entry: still held; brewsoak never hands brew a full token to auto-tap.
         let cfg = cfg_with("NO_SOAK = [\"nobody/tap\"]\n");
         let inv = inv_from(&brew, &cfg);
         let mut out = Vec::new();
@@ -1159,10 +1162,17 @@ mod tests {
             &mut out,
         )
         .unwrap();
+        // brew cannot load `x` by its bare name from a tap it does not have, so
+        // brewsoak holds it rather than hand brew `nobody/tap/x` (which would
+        // make brew trust the tap): the run exits non-zero and brew installs nothing.
         assert!(!r.refused);
-        let runs = lock_runs(&brew);
-        assert_eq!(runs[0], vec!["update".to_string()]);
-        assert_eq!(runs[1], vec!["install", "nobody/tap/x"]);
+        assert_eq!(r.brew_status, Some(1));
+        assert_eq!(lock_runs(&brew), vec![vec!["update".to_string()]]);
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("no-soak: x: tap nobody/tap is not tapped; brewsoak will not pass nobody/tap/x, which would make brew trust it; run `brew tap nobody/tap` first, or `brew install nobody/tap/x` to bypass brewsoak."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1179,6 +1189,7 @@ mod tests {
             )],
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "brewsoak", Ok("ericfitz/tap".into()));
         let cfg = cfg_with("NO_SOAK = [\"ericfitz/tap\"]\n");
         let inv = inv_from(&brew, &cfg);
         let tap = tempfile::tempdir().unwrap();
@@ -1202,13 +1213,17 @@ mod tests {
             runs,
             vec![
                 vec!["update".to_string()],
-                vec!["reinstall".to_string(), "ericfitz/tap/brewsoak".to_string()]
+                vec![
+                    "reinstall".to_string(),
+                    "--formula".to_string(),
+                    "brewsoak".to_string()
+                ]
             ]
         );
     }
 
     #[test]
-    fn reinstall_true_repair_of_tap_package_uses_full_token() {
+    fn reinstall_true_repair_of_tap_package_goes_by_bare_name() {
         let git = InMemoryGit::new();
         git.insert_blob(
             "tapcut",
@@ -1232,6 +1247,7 @@ mod tests {
             )],
             ..MockBrew::new()
         };
+        brew.answer_tap(PkgKind::Formula, "terraform", Ok("hashicorp/tap".into()));
         let cfg = cfg24();
         let inv = inv_from(&brew, &cfg);
         let snaps = tap_snaps(&git, "hashicorp/tap", Some("tapcut"), "taphead");
@@ -1256,7 +1272,8 @@ mod tests {
                 vec!["update".to_string()],
                 vec![
                     "reinstall".to_string(),
-                    "hashicorp/tap/terraform".to_string()
+                    "--formula".to_string(),
+                    "terraform".to_string()
                 ]
             ]
         );
@@ -1278,6 +1295,7 @@ mod tests {
             ..MockBrew::new()
         };
         let snaps = tap_snaps(&git, "hashicorp/tap", Some("tapcut"), "taphead");
+        brew.answer_tap(PkgKind::Formula, "terraform", Ok("hashicorp/tap".into()));
         (brew, git, snaps)
     }
 
@@ -1457,6 +1475,107 @@ mod tests {
             OriginRecords::load(cache.path()).get(PkgKind::Formula, "terraform"),
             None
         );
+    }
+
+    /// `install --cask acme/tap/tool` for a package that is not installed,
+    /// from a no-soak tap whose `tool` exists as a formula and a cask: brew
+    /// must be asked for, and run with, the cask.
+    fn install_not_installed_no_soak(kind_flag: &str) -> (MockBrew, String) {
+        let brew = MockBrew {
+            taps: vec![tapped(
+                "acme/tap",
+                Some("https://github.com/acme/homebrew-tap"),
+            )],
+            ..MockBrew::new()
+        };
+        brew.answer_tap(PkgKind::Formula, "tool", Ok("acme/tap".into()));
+        brew.answer_tap(PkgKind::Cask, "tool", Ok("acme/tap".into()));
+        let cfg = cfg_with("NO_SOAK = [\"acme/tap\"]\n");
+        let inv = inv_from(&brew, &cfg);
+        let tap = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        install(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git_empty(),
+            &core_snaps(),
+            test_cache(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["acme/tap/tool".into()],
+            kind_flag == "--cask",
+            kind_flag == "--formula",
+            &[kind_flag.to_string()],
+            &mut out,
+        )
+        .unwrap();
+        (brew, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn install_cask_flag_for_a_not_installed_no_soak_tap_package_runs_the_cask() {
+        let (brew, text) = install_not_installed_no_soak("--cask");
+        let runs = lock_runs(&brew);
+        assert!(
+            runs.contains(&vec!["install".to_string(), "--cask".into(), "tool".into()]),
+            "{text}\n{runs:?}"
+        );
+        assert!(!run_has_token(&runs, "acme/tap/tool"), "{runs:?}");
+    }
+
+    #[test]
+    fn install_formula_flag_for_a_not_installed_no_soak_tap_package_runs_the_formula() {
+        let (brew, text) = install_not_installed_no_soak("--formula");
+        let runs = lock_runs(&brew);
+        assert!(
+            runs.contains(&vec![
+                "install".to_string(),
+                "--formula".into(),
+                "tool".into()
+            ]),
+            "{text}\n{runs:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_no_soak_package_note_sits_under_held() {
+        let brew = MockBrew {
+            taps: vec![tapped(
+                "acme/tap",
+                Some("https://github.com/acme/homebrew-tap"),
+            )],
+            ..MockBrew::new()
+        };
+        // brew loads `tool` from core, not from the package's tap.
+        brew.answer_tap(PkgKind::Formula, "tool", Ok("homebrew/core".into()));
+        let cfg = cfg_with("NO_SOAK = [\"acme/tap\"]\n");
+        let inv = inv_from(&brew, &cfg);
+        let tap = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let r = install(
+            &crate::lock::RunLock::for_tests(),
+            &brew,
+            &git_empty(),
+            &core_snaps(),
+            test_cache(),
+            tap.path(),
+            &inv,
+            &cfg,
+            &["acme/tap/tool".into()],
+            false,
+            false,
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(r.brew_status, Some(1));
+        let text = String::from_utf8(out).unwrap();
+        let held = text.find("Held:").expect(&text);
+        let note = text
+            .find("no-soak: tool does not load from acme/tap by its bare name")
+            .expect(&text);
+        assert!(note > held, "the note belongs under Held:\n{text}");
     }
 
     #[test]

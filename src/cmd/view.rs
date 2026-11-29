@@ -92,7 +92,7 @@ pub(super) struct ResolvedView {
     /// HEAD: the cutoff is what brewsoak would install, and a cask whose
     /// cutoff moved from `:latest` to a number soaks like any other.
     pub(super) latest: bool,
-    /// At the cutoff, with a newer HEAD artifact still inside the soak window
+    /// HEAD has a different artifact than the cutoff and is eligible
     /// (`eligibility::newer_soaking`). Read it through `newer_soaking()`.
     pub(super) soaking: bool,
     /// brew's reason (first line) when it could not order installed against
@@ -101,10 +101,15 @@ pub(super) struct ResolvedView {
 }
 
 impl ResolvedView {
-    /// Still at the cutoff with a newer artifact soaking, after any later
+    /// Left in place at the cutoff (or at its version with a changed
+    /// source) with a newer artifact soaking, after any later
     /// re-classification of the action.
     pub(super) fn newer_soaking(&self) -> bool {
-        self.soaking && self.action == DesiredAction::NoOpAlreadySoaked
+        self.soaking
+            && matches!(
+                self.action,
+                DesiredAction::NoOpAlreadySoaked | DesiredAction::LeaveSourceChanged
+            )
     }
 
     /// What is soaking, when `newer_soaking()`.
@@ -204,6 +209,8 @@ pub(super) fn order_pair(kind: PkgKind, view: &ResolvedView) -> Option<crate::br
             *v = v.split(',').next().unwrap_or_default().to_string();
         }
     }
+    // A cask's `version "latest"` is already `:latest` (`identity::parse_cask`);
+    // the bare string is for a formula, whose version is not normalized.
     let latest = |v: &str| v == ":latest" || v == "latest";
     if installed == cutoff || latest(&installed) || latest(&cutoff) {
         return None;
@@ -355,7 +362,7 @@ pub(super) fn resolve_view_unordered(
     let auto_updates =
         kind == PkgKind::Cask && head_rb.is_some_and(|rb| identity::cask_auto_updates(rb, host));
     let latest = cutoff.as_ref().is_some_and(PkgIdentity::is_latest_cask);
-    let soaking = eligibility::newer_soaking(status, action, cutoff.as_ref(), head.as_ref());
+    let soaking = eligibility::newer_soaking(status, cutoff.as_ref(), head.as_ref());
     Ok(Some(ResolvedView {
         installed,
         cutoff,
@@ -823,12 +830,14 @@ mod tests {
         assert!(text.contains(OPENSSL_NOTE), "{text}");
     }
 
+    /// An alpha 1.1.0 formula at revision 1 with the given source hash.
+    fn rev(sha: &str) -> String {
+        format!(
+            "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"{sha}\"\n  revision 1\nend\n"
+        )
+    }
+
     fn revision_view(installed: String) -> ResolvedView {
-        let rev = |sha: &str| {
-            format!(
-                "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"{sha}\"\n  revision 1\nend\n"
-            )
-        };
         let (mut brew, git) = local_tap_world();
         git.insert_blob("cutoffsha", "Formula/a/alpha.rb", rev("midsha"));
         git.insert_blob("headsha", "Formula/a/alpha.rb", rev("midsha"));
@@ -849,8 +858,7 @@ mod tests {
 
     #[test]
     fn a_revision_on_both_sides_is_still_the_same_version() {
-        let rev_old = "class X < Formula\n  url \"https://example.com/alpha-1.1.0.tar.gz\"\n  sha256 \"oldsha\"\n  revision 1\nend\n";
-        let view = revision_view(rev_old.to_string());
+        let view = revision_view(rev("oldsha"));
         assert_eq!(view.action, DesiredAction::LeaveSourceChanged);
     }
 
@@ -895,6 +903,29 @@ mod tests {
             !text.contains("brew left the installed version in place"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn newer_soaking_needs_a_leave_in_place_action() {
+        let mut view = cask_view("1.0", "1.0");
+        view.soaking = true;
+        let want = [
+            (DesiredAction::NoOpAlreadySoaked, true),
+            (DesiredAction::LeaveSourceChanged, true),
+            (DesiredAction::InstallCutoff, false),
+            (DesiredAction::LeaveAheadOfSoak, false),
+            (DesiredAction::LeaveNewerThanCutoff, false),
+            (DesiredAction::RefuseTooNew, false),
+            (DesiredAction::HoldUnordered, false),
+            (DesiredAction::LeaveAutoUpdates, false),
+        ];
+        for (action, expected) in want {
+            view.action = action;
+            assert_eq!(view.newer_soaking(), expected, "{action:?}");
+        }
+        view.action = DesiredAction::LeaveSourceChanged;
+        view.soaking = false;
+        assert!(!view.newer_soaking());
     }
 
     #[test]
@@ -1244,6 +1275,44 @@ mod tests {
         assert_eq!(version(&brew), "0.1.0,2");
         brew.cli_languages = vec!["ja".into()];
         assert_eq!(version(&brew), "0.2.0");
+    }
+
+    #[test]
+    fn a_latest_string_cask_whose_url_changed_reinstalls() {
+        // Issue #34: `version "latest"` is `:latest` to brew. A changed url
+        // is a redefined :latest cask (InstallCutoff), not a same-version
+        // source change left installed.
+        let rb = |url: &str| {
+            format!(
+                "cask \"nightly\" do\n  version \"latest\"\n  sha256 :no_check\n  url \"{url}\"\nend\n"
+            )
+        };
+        let git = InMemoryGit::new();
+        git.insert_blob(
+            "caskcut",
+            "Casks/n/nightly.rb",
+            rb("https://example.com/new.dmg"),
+        );
+        git.insert_blob(
+            "caskhead",
+            "Casks/n/nightly.rb",
+            rb("https://example.com/new.dmg"),
+        );
+        let receipt = rb("https://example.com/old.dmg");
+        let view = resolve_view(
+            &MockBrew::new(),
+            &git,
+            &core_snaps(),
+            test_cache(),
+            "homebrew/cask",
+            "nightly",
+            PkgKind::Cask,
+            Some(&receipt),
+        )
+        .unwrap()
+        .expect("parseable");
+        assert!(view.latest, "a latest string is :latest");
+        assert_eq!(view.action, DesiredAction::InstallCutoff);
     }
 
     #[test]

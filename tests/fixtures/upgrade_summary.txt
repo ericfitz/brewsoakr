@@ -2,7 +2,7 @@ Updating Homebrew
 Upgrading soaked packages (1 of 5)
   [1/1] upgrading alpha 1.0.0 -> 1.1.0
 Upgrading no-soak packages (brew decides)
-  ericfitz/tap/brewsoak
+  brewsoak
     no result from brew; see the full log
 Summary
   upgraded        1

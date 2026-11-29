@@ -251,6 +251,15 @@ pub(crate) fn is_kind_flag(s: &str) -> bool {
     matches!(s, "--formula" | "--formulae" | "--cask" | "--casks")
 }
 
+/// The package kind a kind flag asks for, or `None` for any other flag.
+pub(crate) fn kind_of_flag(s: &str) -> Option<PkgKind> {
+    match s {
+        "--formula" | "--formulae" => Some(PkgKind::Formula),
+        "--cask" | "--casks" => Some(PkgKind::Cask),
+        _ => None,
+    }
+}
+
 /// Flags brewsoak never forwards to brew: subcommand words and the
 /// unsupported `--ignore-dependencies` developer option.
 pub(crate) fn is_stripped_flag(s: &str) -> bool {

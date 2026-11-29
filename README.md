@@ -184,6 +184,16 @@ no-soak does not extend to it, so the no-soak package can run against an older
 dependency than its bottle was built with until the dependency's update has
 soaked. Soaked dependents of a no-soak package are not upgraded by that step.
 
+A no-soak package from a third-party tap, and the true repair of a third-party
+package (`reinstall` of a package at HEAD), are handed to brew by bare name with
+its kind flag, never as `<tap>/<name>`, which would make brew trust the tap.
+brewsoak first asks brew which tap that bare name loads from; a package whose
+bare name does not load from its own tap (brew loads it from another tap, the
+name is ambiguous, or the tap is untrusted, or, for a no-soak package, the tap
+is not tapped) is held, the run exits 1, and the note names the `brew` command
+that bypasses brewsoak. A package whose tap is not tapped never reaches the
+repair: brewsoak holds it as unsoakable and says to run `brew tap` first.
+
 When `brewsoak install` has to run `brew upgrade` for part of the no-soak group
 (a formula installed from the soak tap, which brew refuses to `install`), the
 no-soak section header names what brew runs, for example `Installing no-soak
@@ -202,7 +212,7 @@ packages (brew decides; runs brew install and brew upgrade)`.
 | `--version` / `-V` | Print `brewsoak <version>`. |
 | `--help` / `-h` | brewsoak help. `help install` is soak-aware; `help services` is `brew help`. |
 
-Other flags (`--debug`, …) are forwarded to `brew`. `--formula`, `--formulae`, `--cask` and `--casks` are not forwarded to the per-package `brew` commands brewsoak runs, because brewsoak adds the flag for the package's own kind: a soaked install or upgrade, and each kind group of the no-soak step when a run has both formulae and casks. They still choose the kind of a name you type (`--cask` or `--formula`).
+Other flags (`--debug`, …) are forwarded to `brew`. `--formula`, `--formulae`, `--cask` and `--casks` are not forwarded to the per-package `brew` commands brewsoak runs, because brewsoak adds the flag for the package's own kind: a soaked install or upgrade, every third-party package in the no-soak step and in a true repair (`reinstall` of a package at HEAD), which go by bare name with their own kind flag, and each kind group of the no-soak step when a run has both formulae and casks. A no-soak run of one kind of core, cask or official package forwards your flag. Your flag still chooses the kind of a name you type (`--cask` or `--formula`), including a third-party no-soak package that is not installed.
 With no names, `upgrade`, `outdated` and `info` consider only that kind; giving
 one of each is a usage error (`--formula and --cask are mutually exclusive`), as
 in brew. A bare `info` resolves each package by its own kind.
@@ -339,8 +349,7 @@ The reasons:
 
 A third-party package whose name also exists in `homebrew/core` is held, because
 its bare name resolves to core. A third-party package from a tap brew does not
-trust is held with `brew does not trust tap <tap>; run brew trust <tap>, or add
-it to NO_SOAK`. The hold also prints an inline line,
+trust is held with `brew does not trust tap <tap>; run brew trust <tap>`. The hold also prints an inline line,
 `held <name>: brew does not trust tap <tap>` (for a dependency,
 `held <target>: dependency <dep>: brew does not trust tap <tap>`), and its note
 sits under `Held:`. When the untrusted package is a dependency that this run
@@ -417,7 +426,11 @@ cask a new `url`, at the same version) is left as it is by `upgrade` and
 `install`, because brew itself ignores such a change. `outdated` lists it under
 `==> Source changed (same version; left installed; brewsoak reinstall <name>
 installs it)`, `info` shows `up to date (source changed; leave installed)`, and
-a bare `upgrade` counts it as `already soaked`. `upgrade <name>` prints one note
+a bare `upgrade` counts it as `already soaked`. When HEAD also has a newer
+version still inside the soak window, the package is counted as `soaking`
+instead and is also listed under `==> Soaking` in `outdated`, under
+`==> Still soaking` in `update`, and in `Still soaking` in `Notes` of a bare
+`upgrade`; `info` appends `; <version> soaking`. `upgrade <name>` prints one note
 saying so, and `install <name>` prints `<name> is already installed` before it.
 `brewsoak reinstall <name>` installs the soaked copy with `brew reinstall`. The
 package may stay listed afterward when its bottle was not rebuilt with the
@@ -513,7 +526,8 @@ bare `upgrade`, as `brew upgrade` leaves them without `--greedy`; they are
 counted as `auto-updates N` and `outdated` lists them under their own
 heading. Name one (`brewsoak upgrade alt-tab`) to upgrade it anyway, or pass
 `--greedy` (or `--greedy-auto-updates`) to upgrade all of them to their
-soaked cutoff like any other cask. A `version :latest` cask is different:
+soaked cutoff like any other cask. A `version :latest` cask (or
+`version "latest"`, which brew treats the same) is different:
 its contents change without the cask changing, so brewsoak reinstalls one
 under `--greedy` / `--greedy-latest` only when its cutoff definition differs
 from the installed one, and otherwise leaves it with a note that the
