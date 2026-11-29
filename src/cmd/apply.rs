@@ -100,6 +100,7 @@ pub fn reinstall(
         },
         done: BTreeMap::new(),
         counted_deps: HashSet::new(),
+        target_reinstall: false,
         previewed_deps: HashSet::new(),
         deferred: Vec::new(),
         soaking: Vec::new(),
@@ -192,7 +193,7 @@ pub fn reinstall(
             args.push(token);
             let (ok, installed_now) = session.record_run(&args)?;
             if ok {
-                session.counts.upgraded += 1;
+                session.counts.reinstalled += 1;
             }
             // Brew reinstalled from its own tap, so the keg's receipt now
             // names the tap and any staged-install record is stale.
@@ -273,6 +274,7 @@ pub(super) fn apply_many(
         },
         done: BTreeMap::new(),
         counted_deps: HashSet::new(),
+        target_reinstall: false,
         previewed_deps: HashSet::new(),
         deferred: Vec::new(),
         soaking: Vec::new(),
@@ -388,6 +390,9 @@ pub(super) struct ApplySession<'a, B, G, W: Write> {
     /// Installed dependencies a named run upgraded and counted ahead of their
     /// own plan entry, so that entry does not count them a second time.
     counted_deps: HashSet<String>,
+    /// The target now being applied was counted as reinstalled, not
+    /// upgraded, so taking its count back takes it from `reinstalled`.
+    target_reinstall: bool,
     /// Dry run: dependencies whose `would install` line was shown this run.
     previewed_deps: HashSet<String>,
     /// Holds, skips, and warnings, printed as one block at the end so they
@@ -796,6 +801,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         if same_version_reinstall {
             view.action = DesiredAction::InstallCutoff;
         }
+        self.target_reinstall = same_version_reinstall;
         let leaves_latest = self.bare_run && latest_left(&view, greedy);
         let did = match view.action {
             DesiredAction::InstallCutoff => "installing cutoff",
@@ -832,7 +838,11 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         {
             return Ok(());
         }
-        self.counts.note(view.action, view.newer_soaking());
+        if same_version_reinstall {
+            self.counts.reinstalled += 1;
+        } else {
+            self.counts.note(view.action, view.newer_soaking());
+        }
         let token = nosoak::brew_token(&r.origin, &name);
         match view.action {
             DesiredAction::NoOpAlreadySoaked => {
@@ -1012,10 +1022,10 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
             same_version_reinstall,
         )? {
             InstallRun::Ran { failed, left, .. } => {
-                // Counted as upgraded when it was announced; brew failed, or
-                // exited 0 and left the package where it was.
+                // Counted when it was announced; brew failed, or exited 0
+                // and left the package where it was.
                 if failed || left.is_some() {
-                    self.counts.upgraded = self.counts.upgraded.saturating_sub(1);
+                    self.uncount_target();
                 }
                 if let Some(reason) = left {
                     self.counts.skipped += 1;
@@ -1350,6 +1360,17 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
         Ok(())
     }
 
+    /// Take back the count of the target being applied: `reinstalled` for a
+    /// same-version reinstall, `upgraded` otherwise.
+    fn uncount_target(&mut self) {
+        let n = if self.target_reinstall {
+            &mut self.counts.reinstalled
+        } else {
+            &mut self.counts.upgraded
+        };
+        *n = n.saturating_sub(1);
+    }
+
     /// Take back the upgraded count of a dependency that was announced and
     /// counted but then did not install.
     fn uncount_dep(&mut self, dep: &str) {
@@ -1470,7 +1491,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     /// The target was counted as upgraded when it was announced; a dependency
     /// refusal holds it instead, so take that count back.
     fn hold_target_for_dep(&mut self) {
-        self.counts.upgraded = self.counts.upgraded.saturating_sub(1);
+        self.uncount_target();
         self.counts.held += 1;
         self.refused = true;
     }
@@ -1510,7 +1531,7 @@ impl<B: Brew, G: GitStore, W: Write> ApplySession<'_, B, G, W> {
     /// The target was counted as upgraded when it was announced; it is held
     /// instead, so take that count back.
     fn hold_target_untrusted(&mut self, name: &str, tap: &str) -> Result<(), Error> {
-        self.counts.upgraded = self.counts.upgraded.saturating_sub(1);
+        self.uncount_target();
         self.hold_untrusted(name, tap)
     }
 
@@ -2272,7 +2293,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            summary_has(&text, "reinstalled", "2"),
+            summary_has(&text, "upgraded", "2") && summary_has(&text, "reinstalled", "0"),
             "simdutf counted once: {text}"
         );
     }
@@ -4490,7 +4511,10 @@ mod tests {
                 [strs(&["reinstall", "--formula", "ericfitz/brewsoak/alpha"])],
                 "{text}"
             );
-            assert!(summary_has(&text, "reinstalled", "1"), "{text}");
+            assert!(
+                summary_has(&text, "reinstalled", "1") && summary_has(&text, "upgraded", "0"),
+                "{text}"
+            );
             assert!(summary_has(&text, "skipped", "0"), "{text}");
             assert_eq!(
                 tap_file(tap.path(), "Formula/alpha.rb"),
@@ -4511,7 +4535,10 @@ mod tests {
                 [strs(&["reinstall", "--formula", "ericfitz/brewsoak/alpha"])],
                 "{text}"
             );
-            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
+            assert!(
+                summary_has(&text, "reinstalled", "0") && summary_has(&text, "upgraded", "0"),
+                "{text}"
+            );
             assert_eq!(tree(tap.path()), before, "{text}");
         }
 
@@ -4707,7 +4734,10 @@ mod tests {
             let text = reinstall_with_flags(&brew, &git, &snaps, tap.path(), &["packer"], &[]);
             assert!(reinstall_commands(&brew).is_empty(), "{text}");
             assert!(text.contains("changed since the soaked cutoff"), "{text}");
-            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
+            assert!(
+                summary_has(&text, "reinstalled", "0") && summary_has(&text, "upgraded", "0"),
+                "{text}"
+            );
         }
 
         #[test]
@@ -4721,7 +4751,10 @@ mod tests {
             assert!(reinstall_commands(&brew).is_empty(), "{text}");
             no_command_names(&brew, "alpha");
             assert!(text.contains("brewsoak's tap is not ready"), "{text}");
-            assert!(summary_has(&text, "reinstalled", "0"), "{text}");
+            assert!(
+                summary_has(&text, "reinstalled", "0") && summary_has(&text, "upgraded", "0"),
+                "{text}"
+            );
             assert_eq!(tree(tap.path()), before);
         }
 
@@ -6032,7 +6065,10 @@ mod tests {
                 runs.iter().any(|a| a == &["reinstall", "font-hack"]),
                 "{runs:?}"
             );
-            assert!(summary_has(&text, "reinstalled", "1"), "{text}");
+            assert!(
+                summary_has(&text, "reinstalled", "1") && summary_has(&text, "upgraded", "0"),
+                "{text}"
+            );
         }
 
         #[test]

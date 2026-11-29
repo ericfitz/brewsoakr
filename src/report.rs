@@ -259,15 +259,18 @@ pub fn nosoak_header_running(verb: Verb, dry_run: bool, brew_verbs: &[&str]) -> 
 /// One `label  value` row per count, values right-aligned in one column and
 /// zero rows kept. The caller's `Section` supplies the indent.
 pub fn summary_lines(verb: Verb, c: &Counts, added_bytes: u64, freed_bytes: u64) -> Vec<String> {
-    // A reinstall has no dry run (`apply::reinstall` refuses one), so it has
-    // no "would" form; install and upgrade keep "upgraded" (#36).
-    let done = match verb {
-        Verb::Reinstall => "reinstalled",
-        Verb::Upgrade | Verb::Install => "upgraded",
+    let upgraded = if c.dry_run {
+        "would upgrade"
+    } else {
+        "upgraded"
     };
-    let upgraded = if c.dry_run { "would upgrade" } else { done };
-    let mut rows: Vec<(&str, String)> = vec![
-        (upgraded, c.upgraded.to_string()),
+    let mut rows: Vec<(&str, String)> = vec![(upgraded, c.upgraded.to_string())];
+    // Only a reinstall run reinstalls; it has no dry run (`apply::reinstall`
+    // refuses one), so the row has no "would" form (#36).
+    if verb == Verb::Reinstall {
+        rows.push(("reinstalled", c.reinstalled.to_string()));
+    }
+    rows.extend([
         ("already soaked", c.soaked.to_string()),
         ("soaking", c.soaking.to_string()),
         ("held", c.held.to_string()),
@@ -278,14 +281,19 @@ pub fn summary_lines(verb: Verb, c: &Counts, added_bytes: u64, freed_bytes: u64)
         ("auto-updates", c.auto_updates.to_string()),
         ("installed", quiet::human_size(added_bytes)),
         ("freed", quiet::human_size(freed_bytes)),
-    ];
+    ]);
     let lw = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
     let vw = rows.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
     rows.drain(..)
         .map(|(label, value)| {
             let mut line = format!("{label:<lw$} {value:>vw$}");
             if label == "no-soak" && c.no_soak > 0 {
-                let did = if c.dry_run { "would upgrade" } else { done };
+                let did = match (c.dry_run, verb) {
+                    (true, _) => "would upgrade",
+                    // The no-soak pass of a reinstall runs `brew reinstall`.
+                    (false, Verb::Reinstall) => "reinstalled",
+                    (false, Verb::Upgrade | Verb::Install) => "upgraded",
+                };
                 line.push_str(&format!(
                     "  ({} {did}, {} already up-to-date",
                     c.no_soak_upgraded, c.no_soak_current
@@ -310,7 +318,12 @@ pub fn origin_line(name: &str, origin: &str, hours: SoakHours, class: PkgClass) 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Counts {
+    /// Installs that moved a package to a different version (targets and
+    /// dependencies alike).
     pub upgraded: usize,
+    /// Same-version `brew reinstall`s of a named reinstall: a source change
+    /// or a true repair. Shown only in a reinstall run's summary.
+    pub reinstalled: usize,
     pub soaked: usize,
     /// At the cutoff with a newer artifact still soaking; not in `soaked`.
     pub soaking: usize,
@@ -413,12 +426,30 @@ mod tests {
     }
 
     #[test]
-    fn summary_names_a_reinstall_as_reinstalled() {
-        let lines = summary_lines(Verb::Reinstall, &sample_counts(), 0, 0);
-        assert!(lines[0].starts_with("reinstalled "), "{lines:?}");
-        assert!(lines[7].contains("(1 reinstalled, "), "{lines:?}");
-        let lines = summary_lines(Verb::Install, &sample_counts(), 0, 0);
-        assert!(lines[0].starts_with("upgraded "), "{lines:?}");
+    fn summary_of_a_reinstall_counts_reinstalls_apart_from_upgrades() {
+        let c = Counts {
+            reinstalled: 3,
+            ..sample_counts()
+        };
+        let lines = summary_lines(Verb::Reinstall, &c, 0, 0);
+        assert!(
+            lines[0].starts_with("upgraded ") && lines[0].ends_with(" 2"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("reinstalled ") && lines[1].ends_with(" 3"),
+            "{lines:?}"
+        );
+        assert!(lines[8].contains("(1 reinstalled, "), "{lines:?}");
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        for verb in [Verb::Upgrade, Verb::Install] {
+            let lines = summary_lines(verb, &c, 0, 0);
+            assert!(
+                lines.iter().all(|l| !l.starts_with("reinstalled")),
+                "{lines:?}"
+            );
+            assert_eq!(lines.len(), 11, "{lines:?}");
+        }
     }
 
     #[test]
